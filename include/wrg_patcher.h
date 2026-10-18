@@ -1,23 +1,3 @@
-// wrg_patcher.h - public C API for WRG-Patcher plugins.
-//
-// WRG-Patcher is a proxy version.dll loaded into Wargame: Red Dragon (x86)
-// before main(). It is a *platform*: data mods (declarative manifests),
-// code mods (plugin DLLs that link this header), and an optional live IPC
-// control channel all sit on one robust IAT-hook core.
-//
-// A plugin is a DLL placed in mods\<ModName>\*.dll. WRG-Patcher LoadLibrary's
-// it and calls the exported entry point:
-//
-//     __declspec(dllexport)
-//     int WrgPluginInit(const WrgApi *api, WrgPlugin *self);
-//
-// Return WRG_OK to stay loaded. The api pointer is valid for the process
-// lifetime. Everything a plugin can do to the game goes through *api.
-//
-// ABI: __cdecl, packed naturally, C linkage. Stable within a major version
-// (WRG_API_VERSION). The host refuses a plugin whose api_version major
-// differs.
-
 #ifndef WRG_PATCHER_H
 #define WRG_PATCHER_H
 

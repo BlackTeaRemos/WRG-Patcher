@@ -3,6 +3,8 @@
 #include "IsModFolderName.h"
 #include "nations/NationFeature.h"
 #include "nations/NationFeatureExport.h"
+#include "bootstrap/EntrypointBootstrap.h"
+#include "extensions/TrustedExtensionLoader.h"
 #include <format>
 #include <string>
 
@@ -173,7 +175,7 @@ static BOOL WINAPI myCloseHandle(HANDLE handle) {
     return realCloseHandle(handle);
 }
 
-static void init(void) {
+void WrgInitializeCore() {
     InitializeCriticalSection(&g_lock);
 
     GetModuleFileNameW(NULL, g_gamedir, MAX_PATH);
@@ -202,13 +204,18 @@ static void init(void) {
     realReadFile    = reinterpret_cast<ReadFile_t>(GetProcAddress(kernel32, "ReadFile"));
 
     wrg_version_init();
+    TrustedExtensionLoader::PrepareEnabled();
     if (!NationFeature::Initialize()) {
+        if (TrustedExtensionLoader::Required()) {
+            throw std::runtime_error("The patcher could not prepare required native features");
+        }
         return;
     }
     wrg_version_anchor_init();
     wrg_revision_read_base();
     wrg_tier_resolve_all(wrg_revision_base());
     wrg_revision_init();
+    TrustedExtensionLoader::LoadPrepared();
 
     wrg_overlay_load_from_mods();   // legacy .ovl
     wrg_manifest_load_all();        // declarative manifests
@@ -220,9 +227,6 @@ static void init(void) {
     wrg_install_read_hooks();        // no-op unless patches exist
     wrg_install_mapdir_hooks();      // mod map packs without game-tree writes
 
-#ifndef WRG_RELEASE
-    wrg_plugins_load_all();          // code-mod DLL loading; disabled in release
-#endif
     wrg_ipc_start();
 
     wchar_t info[256];
@@ -231,11 +235,13 @@ static void init(void) {
     wrg_log(L"LOADED", g_modsroot, info);
 }
 
+#include "bootstrap/InitializeAfterLoader.inl"
+#include "bootstrap/EntrypointThunk.inl"
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
-    (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(instance);
-        init();
+        return reserved != nullptr && EntrypointBootstrap::Install();
     }
     return TRUE;
 }

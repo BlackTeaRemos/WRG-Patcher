@@ -1,6 +1,5 @@
 #include "internal.h"
 #include "wp_util.h"
-#include "IsModFolderName.h"
 #include <stdarg.h>
 #include <span>
 
@@ -89,84 +88,3 @@ static WrgApi g_api = {
 const WrgApi *wrg_api(void) {
     return &g_api;
 }
-
-// ---- loader ---------------------------------------------------------------
-#ifndef WRG_RELEASE
-static void load_dir(const wchar_t *mod) {
-    if (!IsModFolderName(mod)) {
-        return;
-    }
-    bool enabled = false;
-    for (int modIndex = 0; modIndex < g_nmods; ++modIndex) {
-        if (_wcsicmp(g_mods[modIndex], mod) == 0) {
-            enabled = true;
-            break;
-        }
-    }
-    if (!enabled) {
-        return;
-    }
-    wchar_t directory[MAX_PATH];
-    int directoryLength = _snwprintf(directory, MAX_PATH, L"%ls\\%ls", g_modsroot, mod);
-    if (directoryLength < 0 || directoryLength >= MAX_PATH) {
-        return;
-    }
-    DWORD directoryAttributes = GetFileAttributesW(directory);
-    if (directoryAttributes == INVALID_FILE_ATTRIBUTES
-        || !(directoryAttributes & FILE_ATTRIBUTE_DIRECTORY)
-        || (directoryAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        return;
-    }
-    wchar_t pat[MAX_PATH];
-    int patternLength = _snwprintf(pat, MAX_PATH, L"%ls\\*.dll", directory);
-    if (patternLength < 0 || patternLength >= MAX_PATH) {
-        return;
-    }
-    WIN32_FIND_DATAW findData;
-    HANDLE findHandle = FindFirstFileW(pat, &findData);
-    if (findHandle == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    do {
-        if (findData.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
-            continue;
-        }
-        wchar_t path[MAX_PATH];
-        int pathLength = _snwprintf(path, MAX_PATH, L"%ls\\%ls", directory, findData.cFileName);
-        if (pathLength < 0 || pathLength >= MAX_PATH) {
-            continue;
-        }
-        wrg_log(L"PLUGIN-LOAD-ENABLED", path, mod);
-        HMODULE pluginModule = LoadLibraryExW(path, NULL,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!pluginModule) {
-            wrg_log(L"PLUGIN-FAIL", path, NULL);
-            continue;
-        }
-        auto init = reinterpret_cast<WrgPluginInitFn>(GetProcAddress(pluginModule, "WrgPluginInit"));
-        if (!init) {
-            wrg_log(L"PLUGIN-NOENTRY", path, NULL);
-            continue;
-        }
-        WrgPlugin self = {};
-        int initResult = init(&g_api, &self);
-        if (initResult != WRG_OK) {
-            wrg_log(L"PLUGIN-REJECT", path, NULL);
-            FreeLibrary(pluginModule);
-            continue;
-        }
-        wchar_t nm[128] = L"?";
-        if (self.name) {
-            MultiByteToWideChar(CP_UTF8, 0, self.name, -1, nm, 128);
-        }
-        wrg_log(L"PLUGIN-OK", path, nm);
-    } while (FindNextFileW(findHandle, &findData));
-    FindClose(findHandle);
-}
-
-void wrg_plugins_load_all(void) {
-    for (int modIndex = 0; modIndex < g_nmods; ++modIndex) {
-        load_dir(g_mods[modIndex]);
-    }
-}
-#endif // WRG_RELEASE

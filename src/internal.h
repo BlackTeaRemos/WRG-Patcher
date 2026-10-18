@@ -74,7 +74,6 @@ void wrg_install_read_hooks(void);   // NtReadFile + ReadFile (once patches exis
 
 void wrg_manifest_load_all(void);    // parse mods\<m>\patcher.toml for each mod
 
-void wrg_plugins_load_all(void);     // LoadLibrary mods\<m>\*.dll, call init; compiled out in release
 void wrg_plugins_dispatch(WrgEvent ev, const void *data);
 const WrgApi *wrg_api(void);          // the singleton passed to plugins
 
