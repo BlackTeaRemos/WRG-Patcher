@@ -18,3 +18,5 @@ version_baseline.*
 src/**/native/
 src/patches/
 plugins/
+/private/signing/
+/out/
