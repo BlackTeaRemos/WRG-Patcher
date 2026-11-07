@@ -1,5 +1,7 @@
 # WRG-Patcher
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/J3Z02A8IZ4)
+
 WRG-Patcher is a Windows x86 proxy `version.dll` for Wargame: Red Dragon.
 It loads enabled mods from the game's `mods/` directory, and provides necessary changes to game memory to make mod features available.
 The release configuration supports SDK-generated append mods, data redirects, byte overlays, and additional nations.
