@@ -1,6 +1,6 @@
 #pragma once
 
-#include "NationResolver.h"
+#include "NationVoiceStorage.h"
 #include <array>
 
 /** Publish country lookup, reverse lookup, and correctly sized voice storage together. */
@@ -13,8 +13,8 @@ public:
         std::array<NationMemoryPatch, 5> changes = {
             __Branch(NationNativeLayout::COUNTRY_RESOLVER, 0xE9, reinterpret_cast<std::uintptr_t>(&NationResolver::Resolve)),
             __Branch(NationNativeLayout::VOICE_LOOKUP, 0xE8, reinterpret_cast<std::uintptr_t>(&NationResolver::ResolveVoice)),
-            __Word(NationNativeLayout::VOICE_ALLOCATION + 1,
-                registry.Count() * NationNativeLayout::VOICE_TYPES * NationNativeLayout::VOICE_ACTIONS),
+            __Branch(NationNativeLayout::VOICE_RESIZE_CALL, 0xE8,
+                reinterpret_cast<std::uintptr_t>(&NationVoiceStorage::Resize)),
             __Word(0x12CD111, reinterpret_cast<std::uintptr_t>(registry.CountryCodes())),
             __Word(0x12CD159, reinterpret_cast<std::uintptr_t>(registry.CountryCodes()))
         };

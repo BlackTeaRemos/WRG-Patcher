@@ -36,7 +36,10 @@ if not exist "%HERE%\version.dll" (
     exit /b 1
 )
 
-if /i not "%HERE%"=="%GAME%" copy /Y "%HERE%\version.dll" "%GAME%\version.dll" >nul
+if /i not "%HERE%"=="%GAME%" (
+    copy /Y "%HERE%\version.dll" "%GAME%\version.dll" >nul
+    if errorlevel 1 exit /b 1
+)
 
 set "SYSVER=%WINDIR%\System32\version.dll"
 if exist "%WINDIR%\SysWOW64\version.dll" set "SYSVER=%WINDIR%\SysWOW64\version.dll"

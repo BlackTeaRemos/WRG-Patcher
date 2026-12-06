@@ -1,4 +1,3 @@
-# build artifacts + intermediates
 *.dll
 *.obj
 *.exp
@@ -6,17 +5,13 @@
 *.ilk
 *.pdb
 *.log
+*.dmp
 .vs/
-_baseline_build.bat
-_cpp_build.bat
-_dump.bat
-_dump2.bat
-version_baseline.*
+.claude/
 
 /deprecated/
-
-src/**/native/
-src/patches/
-plugins/
-/private/signing/
+/src/native/
+/src/patches/
+/plugins/
+/private/
 /out/

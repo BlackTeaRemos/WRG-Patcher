@@ -5,6 +5,7 @@
 #include "model/ExtensionRequirements.h"
 #include "model/LoadedExtensionRelease.h"
 #include "files/DirectoryLocks.h"
+#include "../ndf/hooks/NativeHookBroker.h"
 #include <memory>
 
 class TrustedExtensionLoader {
@@ -24,6 +25,7 @@ private:
     bool _attempted = false;
     bool _loadAttempted = false;
     HMODULE _module = nullptr;
+    std::string _gameHash;
     DirectoryLocks _ancestors;
     std::unique_ptr<LockedPath> _modsRoot;
     std::vector<std::unique_ptr<LockedPath>> _directories;
@@ -67,9 +69,13 @@ private:
             if (required) {
                 throw std::runtime_error("Enabled mod requires blacktearemos_extensions.dll, but no approved package is enabled");
             }
-            return;
+            if (!wrg_layered_active()) {
+                return;
+            }
         }
-        __RequireUnredirectedLoad();
+        if (!providers.empty()) {
+            __RequireUnredirectedLoad();
+        }
         std::wstring executable(32768, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
         if (!length || length >= executable.size()) {
@@ -79,6 +85,10 @@ private:
         LockedPath game(executable, false);
         const auto gameBytes = game.Read(512 * 1024 * 1024);
         const auto gameHash = Sha256::Hex(Sha256::Digest(gameBytes));
+        _gameHash = gameHash;
+        if (wrg_layered_active() && wrg::ndf::NativeHookBroker::ValidateCore(gameHash) != WRG_OK) {
+            throw std::runtime_error("The game revision does not support native layered NDF loading");
+        }
         for (std::size_t provider : providers) {
             const auto providerPath = _directories[provider]->FinalPath();
             wrg_log(L"EXTENSION-CHECK", providerPath.c_str(), nullptr);
@@ -87,6 +97,7 @@ private:
                 || candidate->Description().version != _candidates.front()->Description().version)) {
                 throw std::runtime_error("Enabled mods provide conflicting approved extension builds");
             }
+            wrg::ndf::Runtime::Instance().ObserveExtension(providerPath, candidate->Description().imageHash);
             _candidates.push_back(std::move(candidate));
         }
     }
@@ -96,6 +107,7 @@ private:
         }
         _loadAttempted = true;
         if (_candidates.empty()) {
+            __EnsureLayeredCore();
             return;
         }
         __RequireUnredirectedLoad();
@@ -112,6 +124,9 @@ private:
             throw std::runtime_error("Windows refused the verified extension image: " + std::to_string(loadError));
         }
         __RequireLoadedIdentity(approved.Image());
+        if (wrg_layered_active()) {
+            wrg_rehook_known();
+        }
         const auto release = LoadedExtensionRelease::Read(_module, approved.Description().version);
         const std::string changeIdentifiers(release.changes);
         const std::wstring changes(changeIdentifiers.begin(), changeIdentifiers.end());
@@ -121,16 +136,29 @@ private:
             throw std::runtime_error("Loaded extension has no initialization export");
         }
         WrgPlugin description{};
+        wrg::ndf::NativeHookBroker::RegistrationScope ndfRegistration(_module, _gameHash);
         if (initialize(wrg_api(), &description) != WRG_OK
             || description.api_version != ((WRG_API_VERSION_MAJOR << 16) | WRG_API_VERSION_MINOR)
             || !description.version || approved.Description().version != description.version) {
             throw std::runtime_error("Approved extension initialization failed; the modded startup cannot continue");
         }
+        __EnsureLayeredCore();
         const auto& metadata = approved.Description();
         const std::wstring identity = L"version=" + std::wstring(metadata.version.begin(), metadata.version.end())
             + L" sha256=" + std::wstring(metadata.imageHash.begin(), metadata.imageHash.end());
         wrg_log(L"EXTENSION-VERIFIED", path.c_str(), identity.c_str());
         wrg_log(L"EXTENSION-READY-CHANGES", path.c_str(), changes.c_str());
+    }
+    void __EnsureLayeredCore() const {
+        if (!wrg_layered_active()) {
+            return;
+        }
+        if (wrg::ndf::NativeHookBroker::CompleteCore(_gameHash) != WRG_OK) {
+            throw std::runtime_error("Native layered NDF hook ownership could not be verified");
+        }
+        if (wrg::ndf::NativeHookBroker::LegacyActive()) {
+            wrg_log(L"NDF-NATIVE-HOOKS", L"approved legacy extension", L"verified direct hooks; composed archive input");
+        }
     }
     void __RequireLoadedIdentity(const LockedPath& approved) const {
         std::wstring path(32768, L'\0');

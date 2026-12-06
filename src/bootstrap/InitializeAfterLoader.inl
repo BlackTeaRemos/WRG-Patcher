@@ -1,5 +1,6 @@
 #include "EntrypointBootstrap.h"
 #include "StartupFailure.h"
+#include "../video/compatibility/VideoLookupThunk.inl"
 #include <exception>
 
 extern "C" void __cdecl WrgInitializeAfterLoader() {
@@ -8,6 +9,7 @@ extern "C" void __cdecl WrgInitializeAfterLoader() {
     }
     try {
         WrgInitializeCore();
+        wrg::video::PinnedVideoCompatibility::Initialize();
     }
     catch (const std::exception& error) {
         StartupFailure::Stop(error.what());

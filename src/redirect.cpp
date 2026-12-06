@@ -50,6 +50,9 @@ static int suffix_match(const wchar_t *name, const wchar_t *tail) {
 }
 
 int wrg_redirect_resolve(const wchar_t *name, wchar_t *out) {
+    if (wrg_layered_active()) {
+        return wrg_layered_resolve(name, out);
+    }
     int best = -1, bestPriority = -1;
     {
         wp::CritLock lock(g_lock);

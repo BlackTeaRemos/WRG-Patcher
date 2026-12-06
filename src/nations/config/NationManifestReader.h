@@ -6,6 +6,7 @@
 #include "validation/NationManifestValidator.h"
 #include "../../json/JsonReader.h"
 #include "../../internal.h"
+#include "../../ndf/runtime/Runtime.h"
 #include <fstream>
 #include <filesystem>
 
@@ -40,7 +41,7 @@ private:
         while (reader.NextMember(first, member)) {
             if (member == "nations") {
                 validator.ValidateNationsField();
-                __ReadNations(reader, registry, validator);
+                __ReadNations(reader, registry, validator, path);
             } else {
                 reader.SkipValue(1);
             }
@@ -48,13 +49,17 @@ private:
         reader.Finish();
     }
 
-    static void __ReadNations(JsonReader& reader, NationRegistry& registry, NationManifestValidator& validator) {
+    static void __ReadNations(JsonReader& reader, NationRegistry& registry, NationManifestValidator& validator,
+                             const std::wstring& path) {
         reader.Expect('[');
         bool first = true;
         while (reader.NextElement(first)) {
             NationDefinition definition = __ReadDefinition(reader);
             validator.ValidateCountry(definition.code);
+            const auto admitted = definition;
             registry.Add(std::move(definition));
+            wrg::ndf::Runtime::Instance().ObserveNation(admitted.code, admitted.sourceCountry,
+                std::filesystem::path(path).parent_path().filename().wstring());
         }
     }
 
