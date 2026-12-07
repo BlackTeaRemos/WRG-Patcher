@@ -11,8 +11,8 @@ namespace wrg::ndf::classification {
 struct DocumentEvidence {
     using Digest = std::array<std::uint8_t, 32>;
     static constexpr std::uint32_t FORMAT_VERSION = 1;
-    static constexpr std::uint32_t RULE_VERSION = 2;
-    static constexpr std::uint32_t PROJECTION_VERSION = 2;
+    static constexpr std::uint32_t RULE_VERSION = 3;
+    static constexpr std::uint32_t PROJECTION_VERSION = 3;
     static constexpr std::size_t MAXIMUM_BYTES = 16 * 1024 * 1024;
 
     struct Layer {

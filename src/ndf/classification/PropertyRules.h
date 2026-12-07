@@ -159,7 +159,7 @@ public:
             return Contains(names, key.second);
         }
         if (objectClass == "TModernWarfareDamageModuleDescriptor") {
-            constexpr std::string_view names[]{"MaxDamages", "CommonDamageDescriptor", "IsTargetableAsBoat"};
+            constexpr std::string_view names[]{"MaxDamages", "IsTargetableAsBoat"};
             return Contains(names, key.second);
         }
         if (objectClass == "TTypeUnitModuleDescriptor") {
@@ -167,7 +167,7 @@ public:
             return Contains(names, key.second);
         }
         if (objectClass == "TUniteAuSolDescriptor") {
-            constexpr std::string_view names[]{"Modules", "MotherCountry", "Nationalite"};
+            constexpr std::string_view names[]{"MotherCountry", "Nationalite"};
             return Contains(names, key.second);
         }
         return false;

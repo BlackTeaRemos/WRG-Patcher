@@ -117,9 +117,9 @@ private:
         }
         const bool exactTopology =
             (!reference ||
-             (reference->originalTopologyCanonical && reference->originalRootCount == reference->topology.size())) &&
+             (reference->originalTopologyUnique && reference->originalRootCount == reference->topology.size())) &&
             (!document ||
-             (document->originalTopologyCanonical && document->originalRootCount == document->topology.size()));
+             (document->originalTopologyUnique && document->originalRootCount == document->topology.size()));
         const bool hasSelected = selectedBaseline ? hasEffective : hasPristine;
         if (changed || output == Output::INSPECTION) {
             pristine.reset();
@@ -201,7 +201,7 @@ private:
                      : reference ? &*reference
                                  : nullptr,
                      resolved, layers,
-                     exactTopology && std::is_sorted(resolved.topology.begin(), resolved.topology.end()));
+                     exactTopology && resolved.originalTopologyUnique);
         }
         if (output == Output::INSPECTION) {
             PreparationMetrics::Scope scope(L"validate");

@@ -20,7 +20,7 @@ struct Document {
     std::vector<std::uint8_t> originalChunk;
     std::map<std::uint32_t, PortableValue::Name> originalImports;
     std::size_t originalRootCount = 0;
-    bool originalTopologyCanonical = true;
+    bool originalTopologyUnique = true;
     std::set<std::string> classes;
     std::set<LayerDelta::Property> properties;
     std::map<ObjectIdentity, Object> objects;

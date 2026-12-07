@@ -56,16 +56,14 @@ public:
             }
         }
         ByteReader topology(ReadSection(sections, "TOPO"));
-        std::uint32_t previousRoot = 0;
         while (topology.Remaining()) {
             const auto root = topology.Word();
-            if (result.originalRootCount && root <= previousRoot) {
-                result.originalTopologyCanonical = false;
-            }
-            previousRoot = root;
             const auto identity = ObjectIdentity::Vanilla(root);
             if (!result.objects.contains(identity)) {
                 throw std::runtime_error("Invalid NDF topology root");
+            }
+            if (result.topology.contains(identity)) {
+                result.originalTopologyUnique = false;
             }
             result.topology.insert(identity);
             ++result.originalRootCount;

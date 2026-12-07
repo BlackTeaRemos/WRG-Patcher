@@ -53,7 +53,7 @@ private:
             if (field == "schema") {
                 schema = reader.ReadByte() == 1;
             } else if (field == "policy") {
-                policy = reader.ReadString() == "wgrd-gameplay-v2";
+                policy = reader.ReadString() == "wgrd-gameplay-v3";
             } else if (field == "result") {
                 _result = reader.ReadString();
             } else if (field == "inputs") {

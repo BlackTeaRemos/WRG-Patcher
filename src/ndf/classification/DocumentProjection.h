@@ -30,8 +30,8 @@ public:
         JoinedWriter gameplay(permissive, strict);
         JoinedWriter common(gameplay, structure);
         gameplay.RawText(std::string_view{"WGRD-GAMEPLAY-NDF\0", 18});
-        gameplay.Word(2);
-        structure.RawText("WGRD-GAMEPLAY-STRUCTURE/V1");
+        gameplay.Word(3);
+        structure.RawText("WGRD-GAMEPLAY-STRUCTURE/V2");
         Metadata(common, document);
         common.Word(composition::ByteWriter::Size(document.objects.size()));
         for (const auto &[identity, object] : document.objects) {
@@ -90,7 +90,33 @@ public:
         return true;
     }
 
-private:
+    static Digest CopyShape(const composition::Document &document, const composition::Document::Object &object) {
+        HashWriter writer;
+        writer.RawText("WGRD-GAMEPLAY-COPY-SHAPE/V1");
+        writer.Text(object.className);
+        writer.Word(composition::ByteWriter::Size(object.properties.size()));
+        for (const auto &[key, value] : object.properties) {
+            writer.Text(key.first);
+            writer.Text(key.second);
+            writer.Word(value.type);
+            Blob(writer, value.bytes);
+            writer.Word(composition::ByteWriter::Size(value.relocations.size()));
+            for (const auto &relocation : value.relocations) {
+                writer.Word(relocation.offset);
+                const std::array<std::uint8_t, 1> kind{static_cast<std::uint8_t>(relocation.target.index())};
+                writer.Bytes(kind);
+                if (const auto *identity = std::get_if<composition::ObjectIdentity>(&relocation.target)) {
+                    writer.Text(document.objects.at(*identity).className);
+                } else if (const auto *text = std::get_if<std::string>(&relocation.target)) {
+                    writer.Text(*text);
+                } else {
+                    Name(writer, std::get<composition::PortableValue::Name>(relocation.target));
+                }
+            }
+        }
+        return writer.Finish();
+    }
+
     static ImportNames Imports(const composition::Document &document, bool emitted) {
         ImportNames result;
         if (!emitted) {
@@ -111,6 +137,7 @@ private:
         return result;
     }
 
+private:
     class HashWriter final {
     public:
         void Bytes(std::span<const std::uint8_t> bytes) {
@@ -256,13 +283,9 @@ private:
             Name(writer, name);
             writer.Word(indices.at(target));
         }
-        std::set<std::uint32_t> topology;
+        writer.Word(composition::ByteWriter::Size(document.topology.size()));
         for (const auto &identity : document.topology) {
-            topology.insert(indices.at(identity));
-        }
-        writer.Word(composition::ByteWriter::Size(topology.size()));
-        for (const auto index : topology) {
-            writer.Word(index);
+            writer.Word(indices.at(identity));
         }
     }
 

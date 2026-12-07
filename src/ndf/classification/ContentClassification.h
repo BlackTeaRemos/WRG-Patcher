@@ -112,8 +112,13 @@ public:
             }
             evidence.layers.reserve(layers.size());
             for (const auto &layer : layers) {
-                auto inspected = DocumentClassifier::InspectLayer(pristine, before ? before->dependencies : 0, layer);
-                inspected.Merge(topology);
+                auto inspected = layers.size() == 1 && baseline == pristine
+                                     ? ReportPair{evidence.report, evidence.strictReport}
+                                     : DocumentClassifier::InspectLayer(
+                                           pristine, before ? before->dependencies : 0, layer);
+                if (layers.size() != 1 || baseline != pristine) {
+                    inspected.Merge(topology);
+                }
                 evidence.layers.push_back(
                     {layer.modId, std::move(inspected.report), std::move(inspected.strictReport)});
             }
@@ -345,7 +350,7 @@ public:
         _stockEquivalent = _anchor.has_value() && !_unresolved && _report.PresentationOnly() &&
                            _report.Simulation() == Equivalence::Equivalent;
         std::ostringstream json;
-        json << "{\"schema\":1,\"policy\":\"wgrd-gameplay-v2\",\"result\":" << Quote(Name(_report.Classification()))
+        json << "{\"schema\":1,\"policy\":\"wgrd-gameplay-v3\",\"result\":" << Quote(Name(_report.Classification()))
              << ",\"simulation\":"
              << Quote(_report.Simulation() == Equivalence::Unresolved  ? "unresolved"
                       : _report.Simulation() == Equivalence::Different ? "changed"

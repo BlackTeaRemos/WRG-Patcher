@@ -472,7 +472,7 @@ private:
                 [&](const composition::Document *stage, const composition::LayerDelta &layer) {
                     auto inspected = classification::DocumentClassifier::InspectLayer(
                         stage, stage ? classification::DocumentClassifier::LabelDependencies(*stage) : 0, layer);
-                    if ((!stage || stage->originalTopologyCanonical) &&
+                    if ((!stage || stage->originalTopologyUnique) &&
                         classification::TextureRules::Layer(stage, layer) &&
                         (inspected.report.gameplay || inspected.report.presentation || inspected.report.unknown)) {
                         const auto texture =
@@ -483,7 +483,10 @@ private:
                 },
                 true);
             observer(result.pristine ? &*result.pristine : nullptr, result.baseline ? &*result.baseline : nullptr,
-                     result.document, deltas, result.document.originalTopologyCanonical);
+                     result.document, deltas,
+                     (!result.pristine || result.pristine->originalTopologyUnique) &&
+                         (!result.baseline || result.baseline->originalTopologyUnique) &&
+                         result.document.originalTopologyUnique);
             for (auto &contribution : evidence->layers) {
                 const auto found = contributions.find(contribution.modId);
                 if (found != contributions.end()) {

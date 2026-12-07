@@ -1,7 +1,7 @@
 #pragma once
 
-#include "DocumentProjection.h"
-#include "../composition/model/ValueComposer.h"
+#include "GraphEquivalence.h"
+#include "../composition/model/LayerComposer.h"
 
 namespace wrg::ndf::classification {
 
@@ -38,6 +38,16 @@ public:
             return report;
         }
         blockedLabels |= beforeAnalysis->dependencies | afterAnalysis.dependencies;
+        const auto graph = GraphEquivalence::Compare(*pristine, effective, beforeAnalysis->imports,
+                                                     afterAnalysis.imports, blockedLabels);
+        if (graph && !*graph) {
+            if (beforeAnalysis->strictGameplay != afterAnalysis.strictGameplay) {
+                report.report.AddLocalPresentation("ndf.descriptor-graph-equivalent/v3");
+                report.strictReport = report.report;
+            }
+            report.Complete();
+            return report;
+        }
         const auto &beforeIds = beforeAnalysis->ordinals;
         const auto &afterIds = afterAnalysis.ordinals;
         if (beforeAnalysis->imports != afterAnalysis.imports) {
@@ -63,6 +73,9 @@ public:
             report.Add(Outcome::Unknown, "ndf.object-added/v1", index, after->second.className);
         }
         report.Complete();
+        if (graph && !report.report.PresentationOnly()) {
+            report.report = LocalGraph();
+        }
         return report;
     }
 
@@ -131,6 +144,27 @@ public:
             }
         }
         report.Complete();
+        if (!report.report.PresentationOnly() || !report.strictReport.PresentationOnly()) {
+            try {
+                const auto effective = layer.format == 2
+                                           ? composition::LayerComposer::ComposeDependent(pristine, layer)
+                                           : composition::LayerComposer::Compose(pristine, layer.baseline,
+                                                 std::span<const composition::LayerDelta>(&layer, 1));
+                const auto graph = GraphEquivalence::Compare(
+                    *pristine, effective, DocumentProjection::Imports(*pristine, false),
+                    DocumentProjection::Imports(effective, true),
+                    blockedLabels | PropertyRules::Dependencies(effective, true));
+                if (graph) {
+                    if (!report.report.PresentationOnly()) {
+                        report.report = LocalGraph();
+                    }
+                    if (!*graph && !report.strictReport.PresentationOnly()) {
+                        report.strictReport = LocalGraph();
+                    }
+                }
+            } catch (const std::exception &) {
+            }
+        }
         return report;
     }
 
@@ -139,6 +173,12 @@ public:
     }
 
 private:
+    static Report LocalGraph() {
+        Report report;
+        report.AddLocalPresentation("ndf.descriptor-graph-equivalent/v3");
+        return report;
+    }
+
     static std::uint32_t ValueDependencies(const composition::PortableValue &value) {
         std::uint32_t result = 0;
         for (const auto &relocation : value.relocations) {
