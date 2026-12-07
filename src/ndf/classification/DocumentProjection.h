@@ -10,24 +10,27 @@ class DocumentProjection final {
 public:
     using Digest = std::array<std::uint8_t, 32>;
     using Ordinals = std::map<composition::ObjectIdentity, std::uint32_t>;
+    using ImportNames = std::set<composition::PortableValue::Name>;
 
     struct Analysis {
         Ordinals ordinals;
+        ImportNames imports;
         std::uint32_t dependencies = 0;
         Digest structure{};
         Digest gameplay{};
         Digest strictGameplay{};
     };
 
-    static Analysis Analyze(const composition::Document &document) {
+    static Analysis Analyze(const composition::Document &document, bool emitted = false) {
         Analysis result;
         result.ordinals = ObjectOrdinals(document);
-        result.dependencies = PropertyRules::Dependencies(document);
+        result.dependencies = PropertyRules::Dependencies(document, emitted);
+        result.imports = Imports(document, emitted);
         HashWriter permissive, strict, structure;
         JoinedWriter gameplay(permissive, strict);
         JoinedWriter common(gameplay, structure);
         gameplay.RawText(std::string_view{"WGRD-GAMEPLAY-NDF\0", 18});
-        gameplay.Word(1);
+        gameplay.Word(2);
         structure.RawText("WGRD-GAMEPLAY-STRUCTURE/V1");
         Metadata(common, document);
         common.Word(composition::ByteWriter::Size(document.objects.size()));
@@ -46,6 +49,10 @@ public:
             }
         }
         Bindings(common, document, result.ordinals);
+        gameplay.Word(composition::ByteWriter::Size(result.imports.size()));
+        for (const auto &name : result.imports) {
+            Name(gameplay, name);
+        }
         result.structure = structure.Finish();
         result.gameplay = permissive.Finish();
         result.strictGameplay = strict.Finish();
@@ -84,6 +91,26 @@ public:
     }
 
 private:
+    static ImportNames Imports(const composition::Document &document, bool emitted) {
+        ImportNames result;
+        if (!emitted) {
+            for (const auto &[index, name] : document.originalImports) {
+                result.insert(name);
+            }
+            return result;
+        }
+        for (const auto &[identity, object] : document.objects) {
+            for (const auto &[key, value] : object.properties) {
+                for (const auto &relocation : value.relocations) {
+                    if (const auto *name = std::get_if<composition::PortableValue::Name>(&relocation.target)) {
+                        result.insert(*name);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     class HashWriter final {
     public:
         void Bytes(std::span<const std::uint8_t> bytes) {

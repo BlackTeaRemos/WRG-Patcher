@@ -31,28 +31,37 @@ struct Report {
     std::uint64_t unknownChanges = 0;
 
     Outcome Classification() const {
-        if (unknown) { return Outcome::Unknown; }
-        if (gameplay && presentation) { return Outcome::Mixed; }
+        if (unknown) {
+            return Outcome::Unknown;
+        }
+        if (gameplay && presentation) {
+            return Outcome::Mixed;
+        }
         return gameplay ? Outcome::Gameplay : Outcome::Presentation;
     }
 
     bool PresentationOnly() const { return !gameplay && !unknown; }
 
     Equivalence Simulation() const {
-        return _simulationUnresolved ? Equivalence::Unresolved : _simulationChanged ? Equivalence::Different : Equivalence::Equivalent;
+        return _simulationUnresolved ? Equivalence::Unresolved
+               : _simulationChanged  ? Equivalence::Different
+                                     : Equivalence::Equivalent;
     }
 
     Equivalence Competitive() const {
-        return _competitiveUnresolved ? Equivalence::Unresolved : _competitiveChanged ? Equivalence::Different : Equivalence::Equivalent;
+        return _competitiveUnresolved ? Equivalence::Unresolved
+               : _competitiveChanged  ? Equivalence::Different
+                                      : Equivalence::Equivalent;
     }
 
-    void Add(Outcome impact, std::string reason, std::uint32_t objectIndex = UINT32_MAX,
-             std::string objectClass = {}, std::string propertyOwner = {}, std::string propertyName = {}) {
+    void Add(Outcome impact, std::string reason, std::uint32_t objectIndex = UINT32_MAX, std::string objectClass = {},
+             std::string propertyOwner = {}, std::string propertyName = {}) {
         _simulationChanged |= impact == Outcome::Gameplay || impact == Outcome::Mixed;
         _competitiveChanged |= impact == Outcome::Gameplay || impact == Outcome::Mixed;
         _simulationUnresolved |= impact == Outcome::Unknown;
         _competitiveUnresolved |= impact == Outcome::Unknown;
-        Record(impact, std::move(reason), objectIndex, std::move(objectClass), std::move(propertyOwner), std::move(propertyName));
+        Record(impact, std::move(reason), objectIndex, std::move(objectClass), std::move(propertyOwner),
+               std::move(propertyName));
     }
 
     void AddCompetitiveChange(std::string reason) {
@@ -65,7 +74,12 @@ struct Report {
         Record(Outcome::Unknown, std::move(reason));
     }
 
-    void Merge(const Report& other) {
+    void AddLocalPresentation(std::string reason) {
+        _competitiveUnresolved = true;
+        Record(Outcome::Presentation, std::move(reason));
+    }
+
+    void Merge(const Report &other) {
         gameplay |= other.gameplay;
         presentation |= other.presentation;
         unknown |= other.unknown;
@@ -77,7 +91,7 @@ struct Report {
         gameplayChanges += other.gameplayChanges;
         presentationChanges += other.presentationChanges;
         unknownChanges += other.unknownChanges;
-        for (const auto& item : other.evidence) {
+        for (const auto &item : other.evidence) {
             if (evidence.size() < MAX_EVIDENCE) {
                 evidence.push_back(item);
             } else {
@@ -92,12 +106,16 @@ struct Report {
         }
     }
 
-    static const char* Name(Outcome value) {
+    static const char *Name(Outcome value) {
         switch (value) {
-        case Outcome::Gameplay: return "gameplay";
-        case Outcome::Presentation: return "presentation";
-        case Outcome::Mixed: return "mixed";
-        case Outcome::Unknown: return "unknown";
+        case Outcome::Gameplay:
+            return "gameplay";
+        case Outcome::Presentation:
+            return "presentation";
+        case Outcome::Mixed:
+            return "mixed";
+        case Outcome::Unknown:
+            return "unknown";
         }
         return "unknown";
     }
@@ -119,7 +137,7 @@ private:
         unknownChanges += impact == Outcome::Unknown;
         if (evidence.size() < MAX_EVIDENCE) {
             evidence.push_back({std::move(objectClass), std::move(propertyOwner), std::move(propertyName),
-                std::move(reason), objectIndex, impact});
+                                std::move(reason), objectIndex, impact});
         } else {
             ++omittedEvidence;
         }
@@ -130,11 +148,11 @@ struct ReportPair {
     Report report;
     Report strictReport;
 
-    void Add(Outcome impact, std::string reason, std::uint32_t objectIndex = UINT32_MAX,
-             std::string objectClass = {}, std::string propertyOwner = {}, std::string propertyName = {}) {
+    void Add(Outcome impact, std::string reason, std::uint32_t objectIndex = UINT32_MAX, std::string objectClass = {},
+             std::string propertyOwner = {}, std::string propertyName = {}) {
         report.Add(impact, reason, objectIndex, objectClass, propertyOwner, propertyName);
-        strictReport.Add(impact, std::move(reason), objectIndex,
-            std::move(objectClass), std::move(propertyOwner), std::move(propertyName));
+        strictReport.Add(impact, std::move(reason), objectIndex, std::move(objectClass), std::move(propertyOwner),
+                         std::move(propertyName));
     }
 
     void Complete() {
@@ -142,7 +160,7 @@ struct ReportPair {
         strictReport.Complete();
     }
 
-    void Merge(const Report& other) {
+    void Merge(const Report &other) {
         report.Merge(other);
         strictReport.Merge(other);
     }

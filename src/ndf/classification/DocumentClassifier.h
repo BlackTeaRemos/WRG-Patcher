@@ -33,13 +33,16 @@ public:
         if (!beforeAnalysis) {
             throw std::runtime_error("Missing pristine classification analysis");
         }
-        if (pristine == &effective) {
+        if (pristine == &effective && beforeAnalysis == &afterAnalysis) {
             report.Complete();
             return report;
         }
         blockedLabels |= beforeAnalysis->dependencies | afterAnalysis.dependencies;
         const auto &beforeIds = beforeAnalysis->ordinals;
         const auto &afterIds = afterAnalysis.ordinals;
+        if (beforeAnalysis->imports != afterAnalysis.imports) {
+            report.Add(Outcome::Unknown, "ndf.import-change/v2");
+        }
         if (beforeAnalysis->structure != afterAnalysis.structure) {
             report.Add(Outcome::Unknown, "ndf.document-structure/v1");
         }

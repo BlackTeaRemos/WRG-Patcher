@@ -19,12 +19,12 @@ static int image_extent(BYTE **baseOut, size_t *sizeOut) {
     if (!base) {
         return 0;
     }
-    BYTE *bytes = reinterpret_cast<BYTE*>(base);
-    IMAGE_DOS_HEADER *dos = reinterpret_cast<IMAGE_DOS_HEADER*>(bytes);
+    BYTE *bytes = reinterpret_cast<BYTE *>(base);
+    IMAGE_DOS_HEADER *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(bytes);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
         return 0;
     }
-    IMAGE_NT_HEADERS *nt = reinterpret_cast<IMAGE_NT_HEADERS*>(bytes + dos->e_lfanew);
+    IMAGE_NT_HEADERS *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(bytes + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) {
         return 0;
     }
@@ -50,7 +50,7 @@ static char *find_revision_field(void) {
         if (memcmp(base + offset, SVN_MARKER, SVN_MARKER_LEN) != 0) {
             continue;
         }
-        char *digits = reinterpret_cast<char*>(base + offset + SVN_MARKER_LEN);
+        char *digits = reinterpret_cast<char *>(base + offset + SVN_MARKER_LEN);
         int allDigits = 1;
         for (size_t index = 0; index < SVN_DIGITS; ++index) {
             if (digits[index] < '0' || digits[index] > '9') {
@@ -90,34 +90,43 @@ void wrg_revision_read_base(void) noexcept(false) {
 }
 
 void wrg_revision_init(void) noexcept(false) {
-    const auto& runtime = wrg::ndf::Runtime::Instance();
+    const auto &runtime = wrg::ndf::Runtime::Instance();
     const bool layered = runtime.Active();
     char *field = find_revision_field();
     if (!field) {
         if (layered) {
             throw std::runtime_error("Layered revision stamp is no longer available");
         }
-        return;   // already reported by wrg_revision_read_base
+        return; // already reported by wrg_revision_read_base
     }
     if (g_baseRevision == 0) {
         g_baseRevision = stamped_revision(field);
     }
 
+    if (runtime.StockRevision()) {
+        if (!g_baseRevision || stamped_revision(field) != g_baseRevision || wrg_tier_count() != 0) {
+            throw std::runtime_error("Stock-compatible revision differs from the admitted pristine game");
+        }
+        wrg_log(L"REVISION-STOCK", g_modsroot, L"simulation-equivalent content; native revision unchanged");
+        return;
+    }
+
     const unsigned int pinned = layered ? 0 : wrg_mods_pin_revision();
     const int tierCount = wrg_tier_count();
-    if (layered && (!g_baseRevision || tierCount != runtime.TierCount() || runtime.LayerCount() <= 0
-        || tierCount <= 0 || tierCount > WRG_MAX_TIERS || stamped_revision(field) != g_baseRevision
-        || g_baseRevision > (std::numeric_limits<unsigned int>::max)() - static_cast<unsigned int>(tierCount)
-        || runtime.BaselineRevision() != g_baseRevision + static_cast<unsigned int>(tierCount - runtime.LayerCount()))) {
+    if (layered &&
+        (!g_baseRevision || tierCount != runtime.TierCount() || runtime.LayerCount() <= 0 || tierCount <= 0 ||
+         tierCount > WRG_MAX_TIERS || stamped_revision(field) != g_baseRevision ||
+         g_baseRevision > (std::numeric_limits<unsigned int>::max)() - static_cast<unsigned int>(tierCount) ||
+         runtime.BaselineRevision() != g_baseRevision + static_cast<unsigned int>(tierCount - runtime.LayerCount()))) {
         throw std::runtime_error("Incomplete or invalid layered revision chain");
     }
     if (pinned == 0 && tierCount <= 0) {
         return;
     }
 
-    const unsigned int top = layered
-        ? runtime.BaselineRevision() + static_cast<unsigned int>(runtime.LayerCount())
-        : pinned != 0 ? pinned : g_baseRevision + static_cast<unsigned int>(tierCount);
+    const unsigned int top = layered ? runtime.BaselineRevision() + static_cast<unsigned int>(runtime.LayerCount())
+                             : pinned != 0 ? pinned
+                                           : g_baseRevision + static_cast<unsigned int>(tierCount);
     char replacement[SVN_DIGITS + 1];
     _snprintf(replacement, sizeof(replacement), "%010u", top);
     if (strlen(replacement) != SVN_DIGITS) {

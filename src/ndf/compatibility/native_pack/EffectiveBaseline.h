@@ -96,6 +96,18 @@ public:
         return result;
     }
 
+    std::wstring StockTarget(const std::string &family) const {
+        const auto canonical = LayerPath::Family(family);
+        const auto leaf = wrg::mods::MetadataFile::Wide(LayerPath::Member(canonical));
+        if (canonical.find('/') != std::string::npos) {
+            return leaf;
+        }
+        if (canonical == "NDF_Win.dat") {
+            return L"Data\\WarGame\\PC\\" + std::to_wstring(_baseRevision) + L"\\NDF_Win.dat";
+        }
+        return _chain.back() + L"\\" + leaf;
+    }
+
     struct ContentSource {
         std::string container;
         std::wstring source;

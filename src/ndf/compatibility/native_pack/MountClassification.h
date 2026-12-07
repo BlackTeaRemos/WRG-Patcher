@@ -107,6 +107,70 @@ inline void MountPreparation::ClassifyFamily(const std::string &family) {
     const auto baselineOwner = _effective && !_locations.empty()
                                    ? wrg::mods::MetadataFile::Utf8(_locations.front().name.c_str())
                                    : std::string{};
+    std::map<std::pair<const ArchiveReader *, const ArchiveReader::Entry *>, classification::Report> nativeDocuments;
+    std::map<std::pair<const ArchiveReader *, const ArchiveReader::Entry *>, const char *> nativeRules;
+    const auto nativeRule = [&](const Assets &source, const std::string &key) -> const char * {
+        const auto found = source.find(key);
+        if (found == source.end()) {
+            return nullptr;
+        }
+        const auto identity = std::make_pair(found->second.archive.get(), found->second.entry);
+        if (const auto cached = nativeRules.find(identity); cached != nativeRules.end()) {
+            return cached->second;
+        }
+        const char *rule = nullptr;
+        try {
+            const auto bytes = found->second.archive->Read(*found->second.entry);
+            rule = classification::NativeResourceRules::Inspect(key, bytes);
+        } catch (const std::exception &) {
+        }
+        nativeRules.emplace(identity, rule);
+        return rule;
+    };
+    const auto nativeReport = [&](const Assets &before, const Assets &after, const std::string &key) {
+        if (const auto current = after.find(key); current != after.end()) {
+            const auto identity = std::make_pair(current->second.archive.get(), current->second.entry);
+            if (const auto cached = nativeDocuments.find(identity); cached != nativeDocuments.end()) {
+                return cached->second;
+            }
+            if (classification::TextureRules::Path(key)) {
+                auto report = Classification::Unknown("archive.member-semantics-unresolved");
+                try {
+                    const memory::PreparationHeap::Persistent persistent;
+                    (void)composition::PropertyValues{}.Read();
+                    memory::PreparationHeap::Scope heap;
+                    std::optional<std::vector<std::uint8_t>> original;
+                    if (const auto old = before.find(key); old != before.end()) {
+                        original = old->second.archive->Read(*old->second.entry);
+                    }
+                    composition::DocumentResolver::Inspect(
+                        std::move(original), current->second.archive->Read(*current->second.entry), {},
+                        [&report, &key](const composition::Document *reference, const composition::Document *selected,
+                                        const composition::Document &final,
+                                        const std::vector<composition::LayerDelta> &layers, bool exactTopology) {
+                            const auto evidence =
+                                Classification::AnalyzeDocument(reference, selected, final, layers, exactTopology, key);
+                            const memory::PreparationHeap::Persistent persistent;
+                            report = evidence.strictReport;
+                        });
+                    heap.Deactivate();
+                } catch (const std::exception &) {
+                }
+                nativeDocuments.emplace(identity, report);
+                return report;
+            }
+        }
+        if (!classification::NativeResourceRules::Candidate(key)) {
+            return Classification::Unknown(after.contains(key) ? "archive.member-semantics-unresolved"
+                                                               : "archive.member-removed");
+        }
+        const auto *initial = nativeRule(before, key);
+        const auto *final = nativeRule(after, key);
+        if ((before.contains(key) && !initial) || (after.contains(key) && !final) || (!initial && !final)) {
+            return Classification::Unknown("archive.member-semantics-unresolved");
+        }
+        return Classification::LocalPresentation(final ? final : initial);
+    };
     if (!completeCoverage) {
         const auto unresolved = Classification::Unknown("archive.family-input-coverage-unresolved");
         for (const auto &location : _locations) {
@@ -145,16 +209,20 @@ inline void MountPreparation::ClassifyFamily(const std::string &family) {
                 }
                 const auto owner = baselineOwner;
                 const auto state = _classification;
+                const auto identity = std::make_pair(current->second.archive.get(), current->second.entry);
                 composition::DocumentResolver::Inspect(
                     std::move(original), current->second.archive->Read(*current->second.entry), {},
-                    [state, family, key,
-                     owner](const composition::Document *reference, const composition::Document *selected,
-                            const composition::Document &final, const std::vector<composition::LayerDelta> &layers,
-                            bool exactTopology) {
+                    [state, family, key, owner, identity,
+                     &nativeDocuments](const composition::Document *reference, const composition::Document *selected,
+                                       const composition::Document &final,
+                                       const std::vector<composition::LayerDelta> &layers, bool exactTopology) {
                         const auto evidence =
-                            Classification::AnalyzeDocument(reference, selected, final, layers, exactTopology);
+                            Classification::AnalyzeDocument(reference, selected, final, layers, exactTopology, key);
                         const memory::PreparationHeap::Persistent persistent;
                         state->Document(family, key, evidence, owner);
+                        if (classification::TextureRules::Path(key)) {
+                            nativeDocuments.insert_or_assign(identity, evidence.strictReport);
+                        }
                     });
                 heap.Deactivate();
                 classifiedDocuments.insert(key);
@@ -162,14 +230,11 @@ inline void MountPreparation::ClassifyFamily(const std::string &family) {
             } catch (const std::exception &) {
             }
         }
-        const auto report = Classification::Unknown(current == effective.end() ? "archive.member-removed"
-                                                                               : "archive.member-semantics-unresolved");
-        _classification->Member(family, key, before, after, report);
+        _classification->Member(family, key, before, after, nativeReport(pristine, effective, key));
     }
     if (resourceEvidence != _resourceEvidence.end()) {
         for (const auto &[key, evidence] : resourceEvidence->second) {
-            _classification->Member(family, key, evidence.pristine, evidence.effective,
-                                    Classification::Unknown("archive.resource-delta-semantics-unresolved"));
+            _classification->Member(family, key, evidence.pristine, evidence.effective, evidence.report);
         }
     }
     if (!baselineOwner.empty()) {
@@ -190,8 +255,7 @@ inline void MountPreparation::ClassifyFamily(const std::string &family) {
             if (classifiedDocuments.contains(key) && digest(baseline, key) == digest(effective, key)) {
                 continue;
             }
-            _classification->ModEvidence(baselineOwner,
-                                         Classification::Unknown("archive.baseline-member-semantics-unresolved"));
+            _classification->ModEvidence(baselineOwner, nativeReport(pristine, baseline, key));
         }
     }
     for (const auto &location : _locations) {
@@ -199,10 +263,12 @@ inline void MountPreparation::ClassifyFamily(const std::string &family) {
         if (native == location.native.end()) {
             continue;
         }
+        Assets supplied;
+        __Add(supplied, native->second->archive);
         for (const auto &[key, entry] : native->second->archive->Entries()) {
             if (digest(pristine, key) != std::optional(native->second->archive->MemberDigest(entry))) {
                 _classification->ModEvidence(wrg::mods::MetadataFile::Utf8(location.name.c_str()),
-                                             Classification::Unknown("archive.member-semantics-unresolved"));
+                                             nativeReport(pristine, supplied, key));
             }
         }
     }

@@ -107,10 +107,8 @@ inline std::optional<std::vector<std::uint8_t>> MountPreparation::ResourceBase(c
 
 inline std::vector<std::uint8_t> MountPreparation::ResolveResource(const std::string &family, const std::string &key) {
     using Classification = classification::ContentClassification;
-    const auto pristineDigest = [&]() -> std::optional<Digest> {
-        const auto pristine = ResourceBase(family, key, true);
-        return pristine ? std::optional(Sha256::Digest(*pristine)) : std::nullopt;
-    }();
+    const auto pristine = ResourceBase(family, key, true);
+    const auto pristineDigest = pristine ? std::optional(Sha256::Digest(*pristine)) : std::nullopt;
     auto current = ResourceBase(family, key, false);
     const auto isNdf = [](std::span<const std::uint8_t> bytes) {
         return bytes.size() >= 12 && std::equal(bytes.begin(), bytes.begin() + 4, "EUG0") &&
@@ -150,14 +148,16 @@ inline std::vector<std::uint8_t> MountPreparation::ResolveResource(const std::st
         }
         if (before != std::optional(Sha256::Digest(next))) {
             _classification->ModEvidence(wrg::mods::MetadataFile::Utf8(location.name.c_str()),
-                                         Classification::Unknown("archive.resource-delta-semantics-unresolved"));
+                                         Classification::ClassifyMember(key, current ? &*current : nullptr, &next));
         }
         current = std::move(next);
     }
     if (!current) {
         throw std::runtime_error("Resource delta target has no composed result");
     }
-    _resourceEvidence[family].insert_or_assign(key, ResourceEvidence{pristineDigest, Sha256::Digest(*current)});
+    _resourceEvidence[family].insert_or_assign(
+        key, ResourceEvidence{pristineDigest, Sha256::Digest(*current),
+                              Classification::ClassifyMember(key, pristine ? &*pristine : nullptr, &*current)});
     return std::move(*current);
 }
 

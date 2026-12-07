@@ -457,8 +457,9 @@ private:
         const auto observer = [&](const composition::Document *pristine, const composition::Document *baseline,
                                   const composition::Document &effective,
                                   const std::vector<composition::LayerDelta> &layers, bool exactTopology) {
+            const bool emitted = !layers.empty() && baseline != &effective;
             evidence = classification::ContentClassification::AnalyzeDocument(pristine, baseline, effective, layers,
-                                                                              exactTopology);
+                                                                              exactTopology, key.second, emitted);
         };
         auto pristine = ReadMember(source.pristine, key.second);
         Bytes encoded;
@@ -469,10 +470,16 @@ private:
             auto result = composition::StageResolver::Compose(
                 std::move(pristine), ReadMember(source.effective, key.second), deltas, source.baselineOwner,
                 [&](const composition::Document *stage, const composition::LayerDelta &layer) {
-                    contributions.emplace(
-                        layer.modId,
-                        classification::DocumentClassifier::InspectLayer(
-                            stage, stage ? classification::DocumentClassifier::LabelDependencies(*stage) : 0, layer));
+                    auto inspected = classification::DocumentClassifier::InspectLayer(
+                        stage, stage ? classification::DocumentClassifier::LabelDependencies(*stage) : 0, layer);
+                    if ((!stage || stage->originalTopologyCanonical) &&
+                        classification::TextureRules::Layer(stage, layer) &&
+                        (inspected.report.gameplay || inspected.report.presentation || inspected.report.unknown)) {
+                        const auto texture =
+                            classification::ContentClassification::LocalPresentation("ndf.unit-texture-document/v2");
+                        inspected = {texture, texture};
+                    }
+                    contributions.emplace(layer.modId, std::move(inspected));
                 },
                 true);
             observer(result.pristine ? &*result.pristine : nullptr, result.baseline ? &*result.baseline : nullptr,

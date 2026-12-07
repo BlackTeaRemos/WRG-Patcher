@@ -28,7 +28,7 @@ public:
                 claim.Parse(reader);
             }
             reader.Finish();
-        } catch (const std::exception&) {
+        } catch (const std::exception &) {
             claim._valid = false;
         }
         return claim;
@@ -36,11 +36,11 @@ public:
 
     bool Present() const { return _present; }
     bool Valid() const { return _valid; }
-    const std::string& Result() const { return _result; }
-    const std::map<std::string, std::string>& Inputs() const { return _inputs; }
+    const std::string &Result() const { return _result; }
+    const std::map<std::string, std::string> &Inputs() const { return _inputs; }
 
 private:
-    void Parse(JsonReader& reader) {
+    void Parse(JsonReader &reader) {
         reader.Expect('{');
         bool first = true;
         std::string field;
@@ -53,7 +53,7 @@ private:
             if (field == "schema") {
                 schema = reader.ReadByte() == 1;
             } else if (field == "policy") {
-                policy = reader.ReadString() == "wgrd-gameplay-v1";
+                policy = reader.ReadString() == "wgrd-gameplay-v2";
             } else if (field == "result") {
                 _result = reader.ReadString();
             } else if (field == "inputs") {
@@ -79,9 +79,9 @@ private:
                             reader.SkipValue();
                         }
                     }
-                    if (path.empty() || digest.size() != 64
-                        || digest.find_first_not_of("0123456789abcdef") != std::string::npos
-                        || !_inputs.emplace(std::move(path), std::move(digest)).second) {
+                    if (path.empty() || digest.size() != 64 ||
+                        digest.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                        !_inputs.emplace(std::move(path), std::move(digest)).second) {
                         throw std::runtime_error("Invalid classification input binding");
                     }
                 }
@@ -89,8 +89,8 @@ private:
                 reader.SkipValue();
             }
         }
-        _valid = schema && policy && (_result == "gameplay" || _result == "presentation"
-            || _result == "mixed" || _result == "unknown");
+        _valid = schema && policy &&
+                 (_result == "gameplay" || _result == "presentation" || _result == "mixed" || _result == "unknown");
     }
 
     bool _present = false;

@@ -119,6 +119,7 @@ private:
     struct ResourceEvidence {
         std::optional<Digest> pristine;
         Digest effective;
+        classification::Report report;
     };
 
     struct Location {
@@ -519,6 +520,30 @@ private:
         documents.Cache(LayerPath::Child(modsRoot, ".ndf-cache"));
         PrepareClassification(documents);
         _families["NDF_Win.dat"].carrier = _baseline;
+        bool stockRoutingAvailable = !_effective;
+        const auto &stockInventory = _effective ? *_effective : *_stockOnly;
+        std::set<std::string> stockFamilies;
+        for (const auto &[family, source] : _families) {
+            stockFamilies.insert(family);
+        }
+        for (const auto &location : _locations) {
+            for (const auto &[family, input] : location.native) {
+                stockFamilies.insert(family);
+            }
+        }
+        for (const auto &family : stockFamilies) {
+            for (const auto &path : stockInventory.StockArchives(family)) {
+                try {
+                    const auto &input = __Archive(path, _game);
+                    __Fingerprint("classification-stock-input");
+                    __Fingerprint(family);
+                    __Fingerprint(input.digest);
+                } catch (const std::exception &) {
+                    _classification->Unresolved("stock-family-input-unavailable: " + family);
+                    stockRoutingAvailable = false;
+                }
+            }
+        }
         std::map<std::string, std::vector<const Input *>> native;
         for (auto &[family, source] : _families) {
             const bool standalone = family.find('/') != std::string::npos;
@@ -592,11 +617,73 @@ private:
                 carrier = native.at(family).back();
             }
             const auto sector = carrier ? carrier->archive->Sector() : 8192;
+            if (stockRoutingAvailable && !main && !standalone) {
+                for (auto &[key, asset] : assets) {
+                    if (!asset.document) {
+                        continue;
+                    }
+                    asset.resource = storage.Admit(asset.document, asset.checksum);
+                    if (asset.publish) {
+                        asset.publish(asset.resource);
+                    }
+                    asset.document = {};
+                    asset.publish = {};
+                }
+            }
             auto view = ArchiveView::Build(sector, assets, storage);
             auto path = LayerPath::Child(directory, family);
             output.AddPack(wrg::mods::MetadataFile::Wide(LayerPath::Member(family)), path, view);
+            if (stockRoutingAvailable) {
+                try {
+                    const auto target = stockInventory.StockTarget(family);
+                    auto stockView = view;
+                    auto stockPath = path;
+                    if (!main && !standalone) {
+                        Assets replacement;
+                        const auto terminal =
+                            LayerPath::Child(_gameDirectory, wrg::mods::MetadataFile::Utf8(target.c_str()));
+                        if (const auto admitted = _inputs.find(terminal); admitted != _inputs.end()) {
+                            __Add(replacement, admitted->second.archive);
+                        } else if (LockedPath::Exists(terminal)) {
+                            throw std::runtime_error("Stock terminal archive was not admitted");
+                        }
+                        for (const auto &[key, asset] : assets) {
+                            replacement.insert_or_assign(key, asset);
+                        }
+                        stockView = ArchiveView::Build(sector, replacement, storage);
+                        stockPath = LayerPath::Child(directory, "__stock__/" + family);
+                    }
+                    output.AddStockPack(target, std::move(stockPath), std::move(stockView));
+                } catch (const std::exception &) {
+                    stockRoutingAvailable = false;
+                }
+            }
             if (main) {
                 primary = std::move(view);
+            }
+        }
+        for (const auto &family : stockFamilies) {
+            if (!stockRoutingAvailable || _families.contains(family)) {
+                continue;
+            }
+            try {
+                const auto target = stockInventory.StockTarget(family);
+                const auto terminal = LayerPath::Child(_gameDirectory, wrg::mods::MetadataFile::Utf8(target.c_str()));
+                Assets replacement;
+                if (const auto admitted = _inputs.find(terminal); admitted != _inputs.end()) {
+                    __Add(replacement, admitted->second.archive);
+                } else if (LockedPath::Exists(terminal)) {
+                    throw std::runtime_error("Stock terminal archive was not admitted");
+                }
+                const auto overlays = __Native(family);
+                for (const auto *overlay : overlays) {
+                    __Add(replacement, overlay->archive);
+                }
+                const auto sector = overlays.empty() ? 8192 : overlays.back()->archive->Sector();
+                auto view = ArchiveView::Build(sector, replacement, storage);
+                output.AddStockPack(target, LayerPath::Child(directory, "__stock__/" + family), std::move(view));
+            } catch (const std::exception &) {
+                stockRoutingAvailable = false;
             }
         }
         BuildOpaqueResources(directory, output);
@@ -618,6 +705,7 @@ private:
             __Rules(directory, *primary, output);
         }
         FinalizeClassification(output, documents);
+        output.CompleteStockRoutes(stockRoutingAvailable);
         wrg_log(L"NDF-VIRTUAL-MOUNT", wrg::mods::MetadataFile::Wide(fingerprint).c_str(), directory.c_str());
         return output;
     }
