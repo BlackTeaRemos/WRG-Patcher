@@ -2,12 +2,9 @@
 
 #include <array>
 #include <cstdint>
-#include <string_view>
 
 namespace wrg::ndf::revision_131545 {
 
-inline constexpr std::string_view ExecutableSha256 =
-    "5EAA6D6168C9570FF9789BFFB3B2CC16FD908BE61263B12FCC1E8B2F09EFC75D";
 inline constexpr uintptr_t ImageBase = 0x00400000u;
 
 inline constexpr uintptr_t LoadAddress = 0x0068A7F0u;

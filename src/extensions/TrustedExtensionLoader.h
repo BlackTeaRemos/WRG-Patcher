@@ -25,7 +25,7 @@ private:
     bool _attempted = false;
     bool _loadAttempted = false;
     HMODULE _module = nullptr;
-    std::string _gameHash;
+    const wrg::ndf::NativeBuildContract* _nativeBuild = nullptr;
     DirectoryLocks _ancestors;
     std::unique_ptr<LockedPath> _modsRoot;
     std::vector<std::unique_ptr<LockedPath>> _directories;
@@ -76,23 +76,15 @@ private:
         if (!providers.empty()) {
             __RequireUnredirectedLoad();
         }
-        std::wstring executable(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!length || length >= executable.size()) {
-            throw std::runtime_error("Cannot locate the game executable");
-        }
-        executable.resize(length);
-        LockedPath game(executable, false);
-        const auto gameBytes = game.Read(512 * 1024 * 1024);
-        const auto gameHash = Sha256::Hex(Sha256::Digest(gameBytes));
-        _gameHash = gameHash;
-        if (wrg_layered_active() && wrg::ndf::NativeHookBroker::ValidateCore(gameHash) != WRG_OK) {
-            throw std::runtime_error("The game revision does not support native layered NDF loading");
+        _nativeBuild = wrg::ndf::NativeBuildContract::Find(GetModuleHandleW(nullptr));
+        if (wrg_layered_active()
+            && (!_nativeBuild || wrg::ndf::NativeHookBroker::ValidateCore(*_nativeBuild) != WRG_OK)) {
+            throw std::runtime_error("Native layered NDF hook compatibility could not be verified");
         }
         for (std::size_t provider : providers) {
             const auto providerPath = _directories[provider]->FinalPath();
             wrg_log(L"EXTENSION-CHECK", providerPath.c_str(), nullptr);
-            auto candidate = std::make_unique<VerifiedExtension>(*_directories[provider], gameHash);
+            auto candidate = std::make_unique<VerifiedExtension>(*_directories[provider]);
             if (!_candidates.empty() && (candidate->Description().imageHash != _candidates.front()->Description().imageHash
                 || candidate->Description().version != _candidates.front()->Description().version)) {
                 throw std::runtime_error("Enabled mods provide conflicting approved extension builds");
@@ -136,7 +128,7 @@ private:
             throw std::runtime_error("Loaded extension has no initialization export");
         }
         WrgPlugin description{};
-        wrg::ndf::NativeHookBroker::RegistrationScope ndfRegistration(_module, _gameHash);
+        wrg::ndf::NativeHookBroker::RegistrationScope ndfRegistration(_module, _nativeBuild);
         if (initialize(wrg_api(), &description) != WRG_OK
             || description.api_version != ((WRG_API_VERSION_MAJOR << 16) | WRG_API_VERSION_MINOR)
             || !description.version || approved.Description().version != description.version) {
@@ -153,7 +145,7 @@ private:
         if (!wrg_layered_active()) {
             return;
         }
-        if (wrg::ndf::NativeHookBroker::CompleteCore(_gameHash) != WRG_OK) {
+        if (!_nativeBuild || wrg::ndf::NativeHookBroker::CompleteCore(*_nativeBuild) != WRG_OK) {
             throw std::runtime_error("Native layered NDF hook ownership could not be verified");
         }
         if (wrg::ndf::NativeHookBroker::LegacyActive()) {

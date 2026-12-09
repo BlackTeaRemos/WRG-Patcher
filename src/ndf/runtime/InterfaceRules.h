@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace wrg::ndf {
@@ -12,15 +13,21 @@ class InterfaceRules final {
 public:
     void Merge(std::span<const std::uint8_t> bytes) {
         composition::ByteReader reader(bytes);
-        if (reader.Text(8) != "WGUIOVR2" || reader.Word() != 2) {
+        const auto magic = reader.Text(8);
+        const auto version = reader.Word();
+        const bool legacy = magic == "WGUIOVR2" && version == 2;
+        if (!legacy && !(magic == "WGUIOVR3" && version == 3)) {
             throw std::runtime_error("Invalid interface rule header");
         }
         const auto count = reader.Word();
-        const auto target = reader.Read(EXECUTABLE.size());
+        std::array<std::uint8_t, 32> legacyTarget{};
+        if (legacy) {
+            const auto target = reader.Read(legacyTarget.size());
+            std::copy(target.begin(), target.end(), legacyTarget.begin());
+        }
         const auto features = reader.Word();
-        if (count > 256 || features & ~1u || (!count && !features)
-            || !std::equal(target.begin(), target.end(), EXECUTABLE.begin())) {
-            throw std::runtime_error("Invalid interface rule count or game revision");
+        if (count > 256 || features & ~1u || (!count && !features)) {
+            throw std::runtime_error("Invalid interface rule count or flags");
         }
         std::set<Selector> seen;
         for (std::uint32_t index = 0; index < count; ++index) {
@@ -42,6 +49,10 @@ public:
             entry.mask |= mask;
         }
         reader.Finish();
+        if (legacy && !_legacyTarget) {
+            _legacyTarget = legacyTarget;
+        }
+        _hasCurrentSchema |= !legacy;
         _features |= features;
         if (_placements.size() > 256) {
             throw std::runtime_error("Composed interface placements exceed the engine limit");
@@ -52,10 +63,13 @@ public:
 
     std::vector<std::uint8_t> Encode() const {
         composition::ByteWriter writer;
-        writer.RawText("WGUIOVR2");
-        writer.Word(2);
+        const bool legacy = !_hasCurrentSchema && _legacyTarget.has_value();
+        writer.RawText(legacy ? "WGUIOVR2" : "WGUIOVR3");
+        writer.Word(legacy ? 2 : 3);
         writer.Word(composition::ByteWriter::Size(_placements.size()));
-        writer.Bytes(EXECUTABLE);
+        if (legacy) {
+            writer.Bytes(*_legacyTarget);
+        }
         writer.Word(_features);
         for (const auto& [selector, placement] : _placements) {
             for (const auto word : selector) {
@@ -98,10 +112,8 @@ private:
         }
     }
 
-    inline static constexpr std::array<std::uint8_t, 32> EXECUTABLE{
-        0x5e, 0xaa, 0x6d, 0x61, 0x68, 0xc9, 0x57, 0x0f, 0xf9, 0x78, 0x9b, 0xff, 0xb3, 0xb2, 0xcc, 0x16,
-        0xfd, 0x90, 0x8b, 0xe6, 0x12, 0x63, 0xb1, 0x2f, 0xcc, 0x1e, 0x8b, 0x2f, 0x09, 0xef, 0xc7, 0x5d
-    };
+    std::optional<std::array<std::uint8_t, 32>> _legacyTarget;
+    bool _hasCurrentSchema = false;
     std::map<Selector, Placement> _placements;
     std::uint32_t _features = 0;
 };

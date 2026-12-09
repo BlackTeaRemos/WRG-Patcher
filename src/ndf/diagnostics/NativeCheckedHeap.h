@@ -13,7 +13,7 @@ namespace wrg::ndf {
 class NativeCheckedHeap final {
 public:
     static constexpr bool Required(const NativeBuildContract& build, std::wstring_view mode = {}) noexcept {
-        return build.executableSha256 == revision_131545::ExecutableSha256
+        return build.loadAddress == revision_131545::LoadAddress
             && build.imageBase == revision_131545::ImageBase && mode != L"stock";
     }
 

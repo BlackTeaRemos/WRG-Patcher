@@ -13,7 +13,6 @@ class SignedManifest {
 public:
     SignedManifest() = default;
     std::string version;
-    std::string gameHash;
     std::string imageHash;
     std::uint64_t imageSize = 0;
 
@@ -37,9 +36,8 @@ public:
         SignedManifest manifest;
         manifest.version = __Field(lines[3], "version=");
         __Version(manifest.version);
-        manifest.gameHash = __Field(lines[7], "game_sha256=");
+        __Hash(__Field(lines[7], "game_sha256="));
         manifest.imageHash = __Field(lines[8], "dll_sha256=");
-        __Hash(manifest.gameHash);
         __Hash(manifest.imageHash);
         const auto size = __Field(lines[9], "dll_size=");
         const auto parsed = std::from_chars(size.data(), size.data() + size.size(), manifest.imageSize);

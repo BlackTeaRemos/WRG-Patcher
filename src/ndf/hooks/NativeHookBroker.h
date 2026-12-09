@@ -35,12 +35,11 @@ class NativeHookBroker {
 public:
     class RegistrationScope {
     public:
-        RegistrationScope(HMODULE provider, std::string_view gameHash) {
+        RegistrationScope(HMODULE provider, const NativeBuildContract* build) {
             if (_authorizedProvider) {
                 throw std::logic_error("Nested NDF native hook registration");
             }
-            if (const auto* build = NativeBuildContract::Find(
-                gameHash, reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)))) {
+            if (build) {
                 _authorizedBuild = build;
                 _authorizedProvider = provider;
                 _authorizedPristine = OriginalEntriesMatch(*build);
@@ -55,44 +54,34 @@ public:
         }
     };
 
-    static WrgResult ValidateCore(std::string_view gameHash) noexcept {
-        const auto* build = NativeBuildContract::Find(
-            gameHash, reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
-        if (!build) {
-            return WRG_ERR_VERSION;
-        }
+    static WrgResult ValidateCore(const NativeBuildContract& build) noexcept {
         if (!HeapIntegrity::Prepare()) {
             return WRG_ERR;
         }
         HeapIntegrity::Check(HeapIntegrity::Boundary::Extension, "before-extension-initialization");
-        if (!OriginalEntriesMatch(*build) || !NativeCheckedHeap::Install(*build)) {
+        if (!OriginalEntriesMatch(build) || !NativeCheckedHeap::Install(build)) {
             return WRG_ERR_RANGE;
         }
         return WRG_OK;
     }
 
-    static WrgResult CompleteCore(std::string_view gameHash) noexcept {
-        const auto* build = NativeBuildContract::Find(
-            gameHash, reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
-        if (!build) {
-            return WRG_ERR_VERSION;
-        }
+    static WrgResult CompleteCore(const NativeBuildContract& build) noexcept {
         if (_legacyBuild) {
             return WRG_ERR;
         }
         HeapIntegrity::Check(HeapIntegrity::Boundary::Extension, "after-extension-initialization");
-        if (_installedBuild || !_authorizedProvider || OriginalEntriesMatch(*build)) {
-            const auto result = EnsureCore(gameHash);
-            return result == WRG_OK && !InstallIntegrityBoundaries(*build) ? WRG_ERR_RANGE : result;
+        if (_installedBuild || !_authorizedProvider || OriginalEntriesMatch(build)) {
+            const auto result = EnsureCore(build);
+            return result == WRG_OK && !InstallIntegrityBoundaries(build) ? WRG_ERR_RANGE : result;
         }
-        if (_authorizedBuild != build || !_authorizedPristine || _providerLoad || _providerResolver
+        if (_authorizedBuild != &build || !_authorizedPristine || _providerLoad || _providerResolver
             || _loadsStarted.load(std::memory_order_acquire)) {
             return WRG_ERR_RANGE;
         }
         uintptr_t load = 0;
         uintptr_t resolver = 0;
-        if (!ReadProviderJump(build->loadAddress, build->loadPrologue, load)
-            || !ReadProviderJump(build->classAddress, build->classPrologue, resolver)
+        if (!ReadProviderJump(build.loadAddress, build.loadPrologue, load)
+            || !ReadProviderJump(build.classAddress, build.classPrologue, resolver)
             || load == resolver) {
             return WRG_ERR_RANGE;
         }
@@ -101,31 +90,29 @@ public:
             reinterpret_cast<LPCWSTR>(load), &pinned) || pinned != _authorizedProvider) {
             return WRG_ERR;
         }
-        if (!AdoptLegacy(*build, load, resolver)) {
+        if (!AdoptLegacy(build, load, resolver)) {
             return WRG_ERR_RANGE;
         }
-        return InstallIntegrityBoundaries(*build) ? WRG_OK : WRG_ERR_RANGE;
+        return InstallIntegrityBoundaries(build) ? WRG_OK : WRG_ERR_RANGE;
     }
 
     static bool LegacyActive() noexcept { return _legacyBuild != nullptr; }
 
-    static WrgResult EnsureCore(std::string_view gameHash) noexcept {
-        const auto* build = NativeBuildContract::Find(
-            gameHash, reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
-        if (!build || _legacyBuild || (_installedBuild && _installedBuild != build)) {
+    static WrgResult EnsureCore(const NativeBuildContract& build) noexcept {
+        if (_legacyBuild || (_installedBuild && _installedBuild != &build)) {
             return WRG_ERR_VERSION;
         }
         if (_installedBuild) {
             return _coreStatus;
         }
-        PreparedHook load(build->loadAddress, build->loadPrologue, reinterpret_cast<const void*>(&DispatchLoad));
-        PreparedHook resolver(build->classAddress, build->classPrologue, reinterpret_cast<const void*>(&DispatchClass));
+        PreparedHook load(build.loadAddress, build.loadPrologue, reinterpret_cast<const void*>(&DispatchLoad));
+        PreparedHook resolver(build.classAddress, build.classPrologue, reinterpret_cast<const void*>(&DispatchClass));
         if (!load.Prepare() || !resolver.Prepare()) {
             return WRG_ERR_RANGE;
         }
-        wp::VProtectGuard loadProtection(reinterpret_cast<void*>(build->loadAddress), build->loadPrologue.size(),
+        wp::VProtectGuard loadProtection(reinterpret_cast<void*>(build.loadAddress), build.loadPrologue.size(),
             PAGE_EXECUTE_READWRITE);
-        wp::VProtectGuard resolverProtection(reinterpret_cast<void*>(build->classAddress), build->classPrologue.size(),
+        wp::VProtectGuard resolverProtection(reinterpret_cast<void*>(build.classAddress), build.classPrologue.size(),
             PAGE_EXECUTE_READWRITE);
         if (!loadProtection || !resolverProtection || !load.Matches() || !resolver.Matches()) {
             return WRG_ERR_RANGE;
@@ -133,11 +120,11 @@ public:
 
         _originalLoad = load.Publish();
         _originalResolver = resolver.Publish();
-        _installedBuild = build;
+        _installedBuild = &build;
         load.Apply();
         resolver.Apply();
-        if (!FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(build->loadAddress), build->loadPrologue.size())
-            || !FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(build->classAddress), build->classPrologue.size())) {
+        if (!FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(build.loadAddress), build.loadPrologue.size())
+            || !FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(build.classAddress), build.classPrologue.size())) {
             return WRG_ERR;
         }
         _coreStatus = WRG_OK;
@@ -158,7 +145,7 @@ public:
             || !OwnedCallback(reinterpret_cast<const void*>(hooks->resolveClass))) {
             return WRG_ERR;
         }
-        const auto status = EnsureCore(_authorizedBuild->executableSha256);
+        const auto status = EnsureCore(*_authorizedBuild);
         if (status != WRG_OK) {
             return status;
         }
@@ -435,8 +422,7 @@ private:
     static bool InstallIntegrityBoundaries(const NativeBuildContract& build) noexcept {
         if (!HeapIntegrity::Enabled()) { return true; }
         if (_postLoadOriginal) { return true; }
-        if (build.loadAddress != revision_131545::LoadAddress
-            || build.executableSha256 != revision_131545::ExecutableSha256) {
+        if (build.loadAddress != revision_131545::LoadAddress) {
             return false;
         }
         constexpr uintptr_t POST_LOAD = 0x005568E0u;

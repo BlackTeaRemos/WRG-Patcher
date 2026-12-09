@@ -19,8 +19,8 @@ public:
         if (bytes.empty() || bytes.size() > 128u * 1024u * 1024u) {
             throw std::runtime_error("NDF memory stream exceeds the admission extent");
         }
-        if (!__Supports(contract)) {
-            throw std::runtime_error("Native memory stream ABI differs from the verified revision");
+        if (!contract.Matches(GetModuleHandleW(nullptr))) {
+            throw std::runtime_error("Native memory stream ABI could not be verified");
         }
 
         auto stream = std::unique_ptr<NativeMemoryStream>(new NativeMemoryStream(contract));
@@ -76,30 +76,6 @@ public:
 
 private:
     explicit NativeMemoryStream(const NativeMemoryStreamContract& contract) noexcept : _contract(contract) {
-    }
-
-    template<std::size_t Count>
-    static bool __Matches(uintptr_t address, const std::array<uint8_t, Count>& expected) noexcept {
-        std::array<uint8_t, Count> actual{};
-        SIZE_T received = 0;
-        return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-            actual.data(), actual.size(), &received) && received == actual.size() && actual == expected;
-    }
-
-    static bool __Supports(const NativeMemoryStreamContract& contract) noexcept {
-        static_assert(sizeof(uintptr_t) == 4);
-        if (!__Matches(contract.allocateAddress, contract.allocatePrologue)
-            || !__Matches(contract.constructAddress, contract.constructPrologue)
-            || !__Matches(contract.writeAddress, contract.writePrologue)
-            || !__Matches(contract.seekAddress, contract.seekPrologue)
-            || !__Matches(contract.releaseAddress, contract.releasePrologue)) {
-            return false;
-        }
-        std::array<uintptr_t, 8> vtable{};
-        SIZE_T received = 0;
-        return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(contract.vtableAddress),
-            vtable.data(), sizeof(vtable), &received) && received == sizeof(vtable)
-            && vtable[4] == contract.seekAddress && vtable[7] == contract.writeAddress;
     }
 
     const NativeMemoryStreamContract& _contract;

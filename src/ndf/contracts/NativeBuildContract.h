@@ -5,13 +5,12 @@
 #include "revision_131545/MemoryStreamContract.h"
 #include <array>
 #include <cstdint>
-#include <string_view>
+#include <windows.h>
 
 namespace wrg::ndf {
 
 struct NativeBuildContract {
 public:
-    std::string_view executableSha256;
     uintptr_t imageBase;
     uintptr_t loadAddress;
     std::array<uint8_t, 5> loadPrologue;
@@ -19,10 +18,9 @@ public:
     std::array<uint8_t, 6> classPrologue;
     NativeMemoryStreamContract stream;
 
-    static const NativeBuildContract* Find(std::string_view gameHash, uintptr_t moduleBase) noexcept {
+    static const NativeBuildContract* Find(HMODULE module) noexcept {
         static constexpr NativeBuildContract VERIFIED_BUILDS[] = {
             {
-                .executableSha256 = revision_131545::ExecutableSha256,
                 .imageBase = revision_131545::ImageBase,
                 .loadAddress = revision_131545::LoadAddress,
                 .loadPrologue = revision_131545::LoadPrologue,
@@ -45,7 +43,6 @@ public:
                 },
             },
             {
-                .executableSha256 = "65CC620F29B5D3DFEDD692AE4AEEC4BFC4B3C920FB59E958D578804E75A329BA",
                 .imageBase = 0x00400000u,
                 .loadAddress = 0x006B9780u,
                 .loadPrologue = {0x55, 0x8B, 0xEC, 0x6A, 0xFF},
@@ -68,12 +65,19 @@ public:
                 },
             },
         };
+        const NativeBuildContract* match = nullptr;
         for (const auto& build : VERIFIED_BUILDS) {
-            if (build.executableSha256 == gameHash && build.imageBase == moduleBase) {
-                return &build;
+            if (build.imageBase == reinterpret_cast<uintptr_t>(module)
+                && NativeImageMemory::MatchesCode(module, build.loadAddress, build.loadPrologue)
+                && NativeImageMemory::MatchesCode(module, build.classAddress, build.classPrologue)
+                && build.stream.Matches(module)) {
+                if (match) {
+                    return nullptr;
+                }
+                match = &build;
             }
         }
-        return nullptr;
+        return match;
     }
 };
 
