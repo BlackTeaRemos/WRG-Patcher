@@ -82,7 +82,8 @@ public:
                 std::optional<LayerDelta::Digest> stageDigest;
                 if (layer.admittedIdentity) {
                     if (current) {
-                        stageDigest = Sha256::Digest(DocumentWriter::Write(*current));
+                        stageDigest =
+                            Sha256::Digest(DocumentWriter::Write(*current, DocumentWriter::Purpose::STAGE_IDENTITY));
                     } else if (*layer.admittedIdentity != StageIdentity::EmptyMapDigest()) {
                         throw std::runtime_error("Absent dependent NDF stage has no explicit absence identity");
                     }

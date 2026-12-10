@@ -246,7 +246,7 @@ private:
     static constexpr std::size_t MAXIMUM_RESIDENT_BYTES = 512u * 1024u * 1024u;
     static constexpr std::size_t MAXIMUM_DECODED_BYTES = 32u * 1024u * 1024u;
     static constexpr std::size_t MAXIMUM_DECODED_DOCUMENTS = 128;
-    static constexpr cache::DocumentCache::Versions CACHE_VERSIONS{5, 6, 1};
+    static constexpr cache::DocumentCache::Versions CACHE_VERSIONS{5, 7, 1};
     static constexpr cache::DocumentCache::EvidenceVersion EVIDENCE_VERSION{
         Evidence::FORMAT_VERSION, Evidence::RULE_VERSION, Evidence::PROJECTION_VERSION};
 
