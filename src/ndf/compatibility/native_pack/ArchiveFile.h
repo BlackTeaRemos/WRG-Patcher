@@ -82,19 +82,25 @@ public:
         if (_digest) {
             return *_digest;
         }
+        _digest = RangeDigest(0, _length);
+        return *_digest;
+    }
+
+    std::array<std::uint8_t, 32> RangeDigest(std::uint32_t offset, std::uint32_t size) const {
+        if (offset > _length || size > _length - offset) {
+            throw std::runtime_error("Invalid archive digest range");
+        }
         Sha256 digest;
-        std::vector<std::uint8_t> buffer((std::min)(_length, 1024u * 1024u));
-        std::uint32_t offset = 0;
-        while (offset < _length) {
-            const auto length = (std::min)(_length - offset, static_cast<std::uint32_t>(buffer.size()));
+        std::vector<std::uint8_t> buffer((std::min)(size, 1024u * 1024u));
+        while (size > 0) {
+            const auto length = (std::min)(size, static_cast<std::uint32_t>(buffer.size()));
             const auto bytes = std::span(buffer).first(length);
             ReadInto(offset, bytes);
             digest.Update(bytes);
             offset += length;
+            size -= length;
         }
-        const auto result = digest.Finish();
-        _digest = result;
-        return result;
+        return digest.Finish();
     }
 
 private:

@@ -13,7 +13,7 @@ public:
     struct Captured {
         std::string modId;
         std::optional<std::string> physicalId;
-        bool hasNdf = false;
+        std::shared_ptr<const ndf::ArchiveFile> overlay;
         bool hasResources = false;
         std::set<std::string> declaredInputs;
         std::uint32_t format = 0;
@@ -62,6 +62,9 @@ public:
             if (!inventory.emplace(path, input->Digest()).second) {
                 throw std::runtime_error("Baseline dependency has ambiguous case-insensitive content paths");
             }
+            if (layered && path == ndf::overlay::FILE_NAME) {
+                result.overlay = input;
+            }
             result.inputs.push_back(std::move(input));
         }
         {
@@ -80,17 +83,16 @@ public:
         }
         result.fingerprint = Sha256::Digest(std::move(writer).Finish());
         if (layered) {
-            if (result.modId.empty() || (result.format != 1 && result.format != 2)) {
-                throw std::runtime_error("Layered dependency has no supported stable NDF identity");
+            if (!result.overlay || !result.physicalId) {
+                throw std::runtime_error("Missing NDAF archive or layer identity");
             }
-            if (result.hasResources && result.format != 2) {
-                throw std::runtime_error("Resource deltas require a dependent layered manifest");
-            }
-            if ((result.format == 2) != result.baseline.has_value()) {
-                throw std::runtime_error("Dependent layer manifest and baseline contract disagree");
+            result.modId = *result.physicalId;
+            result.format = result.baseline ? ndf::overlay::DEPENDENT : ndf::overlay::INDEPENDENT;
+            if (result.hasResources && !result.baseline) {
+                throw std::runtime_error("Resource files require a dependent layered manifest");
             }
         } else {
-            if (result.baseline || result.hasNdf || result.hasResources) {
+            if (result.baseline || result.declaredInputs.contains(std::string(ndf::overlay::FILE_NAME)) || result.hasResources) {
                 throw std::runtime_error("Physical baseline cannot declare semantic layers");
             }
             result.modId = result.physicalId.value_or("artifact-" + BaselineDeclaration::Hex(result.fingerprint));
@@ -265,7 +267,7 @@ private:
                             bool firstEntryField = true;
                             std::string entryField;
                             while (reader.NextMember(firstEntryField, entryField)) {
-                                if (entryField == "delta") {
+                                if (entryField == "file") {
                                     AddInput(result, reader.ReadString());
                                 } else {
                                     reader.SkipValue();
@@ -279,34 +281,11 @@ private:
             } else if (field == "baseline" && reader.ValueKind() != 'n') {
                 result.baseline = BaselineDeclaration::Read(reader);
             } else if (field == "ndf" && reader.ValueKind() != 'n') {
-                result.hasNdf = true;
-                reader.Expect('{');
-                bool firstNdf = true;
-                std::string key;
-                while (reader.NextMember(firstNdf, key)) {
-                    if (key == "mod_id") {
-                        result.modId = reader.ReadString();
-                    } else if (key == "format") {
-                        result.format = reader.ReadByte();
-                    } else if (key == "documents") {
-                        reader.Expect('[');
-                        bool firstDocument = true;
-                        while (reader.NextElement(firstDocument)) {
-                            reader.Expect('{');
-                            bool firstMember = true;
-                            std::string member;
-                            while (reader.NextMember(firstMember, member)) {
-                                if (member == "delta") {
-                                    AddInput(result, reader.ReadString());
-                                } else {
-                                    reader.SkipValue();
-                                }
-                            }
-                        }
-                    } else {
-                        reader.SkipValue();
-                    }
+                auto relative = reader.ReadString();
+                if (relative != ndf::overlay::FILE_NAME) {
+                    throw std::runtime_error("Invalid NDAF reference");
                 }
+                AddInput(result, std::move(relative));
             } else {
                 reader.SkipValue();
             }

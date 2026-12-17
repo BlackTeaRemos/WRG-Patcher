@@ -5,31 +5,32 @@ namespace wrg::ndf {
 inline void MountPreparation::CaptureResources(const LayerManifest &manifest, Location &location,
                                                const LockedPath &root) {
     for (const auto &resource : manifest.resources) {
-        if (!manifest.declaredBaseline || manifest.format != 2) {
-            throw std::runtime_error("Resource delta requires an admitted dependent baseline");
+        if (!manifest.declaredBaseline) {
+            throw std::runtime_error("Resource file requires an admitted dependent baseline");
         }
         const auto key = LayerPath::Lower(resource.member);
         if (key.ends_with(".ndfbin") ||
             (_families.contains(resource.family) && _families.at(resource.family).routes.contains(key))) {
-            throw std::runtime_error("Resource delta collides with a semantic NDF document");
+            throw std::runtime_error("Resource file collides with a semantic NDF document");
         }
         if (const auto native = location.native.find(resource.family);
             native != location.native.end() && native->second->archive->Entries().contains(key)) {
-            throw std::runtime_error("Resource delta duplicates a full native member in the same mod");
+            throw std::runtime_error("Resource file duplicates a full native member in the same mod");
         }
-        const auto path = LayerPath::Child(location.directory, resource.delta);
+        const auto path = LayerPath::Child(location.directory, resource.file);
         auto file = std::make_shared<ArchiveFile>(path);
         file->RequireInside(root);
         const auto digest = file->Digest();
         auto &entries = location.resources[resource.family];
-        if (!entries.emplace(key, ResourceInput{resource.member, file, manifest.declaredBaseline->Identity()}).second) {
-            throw std::runtime_error("Duplicate resource delta target");
+        if (!entries.emplace(key, ResourceInput{resource.member, file, manifest.declaredBaseline->Identity(), resource.binding}).second) {
+            throw std::runtime_error("Duplicate resource file target");
         }
         _resourceKeys[resource.family].insert(key);
         if (!resource.family.ends_with(".spk")) {
             _families.try_emplace(resource.family);
         }
-        __Fingerprint("resource-delta-v1");
+        __Fingerprint("resource-file-v2");
+        __Fingerprint(resource.binding);
         __Fingerprint(resource.family);
         __Fingerprint(key);
         __Fingerprint(digest);
@@ -131,20 +132,17 @@ inline std::vector<std::uint8_t> MountPreparation::ResolveResource(const std::st
         }
         const auto &resource = found->second;
         if (current && isNdf(*current)) {
-            throw std::runtime_error("Resource delta cannot alter a semantic NDF document");
+            throw std::runtime_error("Resource file cannot alter a semantic NDF document");
         }
         const auto before = current ? std::optional(Sha256::Digest(*current)) : std::nullopt;
-        const auto wire = resource.file->Read(0, resource.file->Length());
-        const auto baseline = current ? std::optional(std::span<const std::uint8_t>(*current)) : std::nullopt;
-        std::vector<std::uint8_t> next;
-        try {
-            next = wrg::mods::ResourceDelta::Apply(wire, baseline, resource.stage);
-        } catch (const std::exception &error) {
-            throw std::runtime_error("Resource " + family + "/" + key + " from " +
-                                     wrg::mods::MetadataFile::Utf8(location.name.c_str()) + ": " + error.what());
+        auto next = resource.file->Read(0, resource.file->Length());
+        const auto binding = composition::SnapshotBinding::Resource(
+            resource.stage, family, key, before, next);
+        if (binding != resource.binding || before == Sha256::Digest(next)) {
+            throw std::runtime_error("Resource file or parent changed for " + family + "/" + key);
         }
         if (isNdf(next)) {
-            throw std::runtime_error("Resource delta cannot introduce a semantic NDF document");
+            throw std::runtime_error("Resource file cannot introduce a semantic NDF document");
         }
         if (before != std::optional(Sha256::Digest(next))) {
             _classification->ModEvidence(wrg::mods::MetadataFile::Utf8(location.name.c_str()),
@@ -153,7 +151,7 @@ inline std::vector<std::uint8_t> MountPreparation::ResolveResource(const std::st
         current = std::move(next);
     }
     if (!current) {
-        throw std::runtime_error("Resource delta target has no composed result");
+        throw std::runtime_error("Resource file target has no composed result");
     }
     _resourceEvidence[family].insert_or_assign(
         key, ResourceEvidence{pristineDigest, Sha256::Digest(*current),
@@ -192,7 +190,7 @@ inline void MountPreparation::BuildOpaqueResources(const std::wstring &directory
             output.AddPack(wrg::mods::MetadataFile::Wide(LayerPath::Member(family)), path, file);
             const auto &evidence = _resourceEvidence.at(family).at(key);
             _classification->Member("@archive", family, evidence.pristine, evidence.effective,
-                                    Classification::Unknown("archive.resource-delta-semantics-unresolved"));
+                                    Classification::Unknown("archive.resource-file-semantics-unresolved"));
         }
     }
 }

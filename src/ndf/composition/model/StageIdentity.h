@@ -104,7 +104,6 @@ public:
         return digest;
     }
 
-private:
     static void Rekey(Document &document, const std::map<ObjectIdentity, ObjectIdentity> &names) {
         auto resolve = [&](const ObjectIdentity &identity) {
             const auto found = names.find(identity);

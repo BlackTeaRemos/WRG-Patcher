@@ -128,16 +128,22 @@ manifest contract.
 
 A layered release declares "delivery": "layered" and a numeric "tier" directory
 in mod.json. The tier may contain ordinary asset packs and may be absent when
-the release contains only NDF deltas. Its ndf object uses format 1, a stable
-mod_id, the game-relative baseline_pack for the full stock NDF_Win.dat, and
-documents containing pack, path, baseline_pack, and a mod-relative delta path.
-The explicit top-level packs array inventories every native asset archive;
-it may be empty for delta-only releases. Missing, duplicate, unsupported or
-NDF-bearing native remainder entries are rejected during startup.
+the release contains only NDF documents. The manifest declares a stable
+"layer_id" and a single "ndf" string with value "overlay.ndaf". The patcher
+requires this archive at the mod root.
+The index names each destination pack, virtual member and pristine carrier.
+The patcher pins one archive per layer and reads each complete native
+document and its bound identity map from adjacent byte ranges.
+Independent overlays use package 5. Dependent overlays use package 6 and
+declare the exact ordered parent stack.
+Dependent resource format 2 supplies complete files bound to their parent.
+Repack older layered releases from authored sources with a matching SDK.
 
-The C++ patcher reads the enabled mods in load order after leaving the loader
-lock and before game data mounts. It checks each delta against its pristine
-document and admits a virtual EDAT directory and byte-range layout. A failed
+The top-level packs array lists native asset archives and can be empty.
+The patcher reads enabled mods in load order. It derives semantic changes
+in memory against pristine content for independent layers and the verified
+parent stage for dependent layers. It merges those changes before admitting
+a virtual EDAT directory and byte-range layout. A failed
 composition stops startup and reports the offending archive or member.
 Inputs remain pinned during admission; source archive ranges and the admitted
 composed documents remain immutable for the session. No generated
@@ -184,8 +190,7 @@ unchanged for native tier files and singular mods.
 
 ### Current-format baselines
 
-Pristine references continue to validate the authored deltas, including their
-digests. Composition starts from the effective baseline document and applies
+Pristine references validate the parent digests of independent files. Composition starts from the effective baseline document and applies
 the ordered changes to it. Unrelated baseline objects, properties and assets
 survive. Existing layer precedence remains unchanged.
 

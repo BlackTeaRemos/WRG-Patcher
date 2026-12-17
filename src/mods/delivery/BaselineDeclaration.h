@@ -2,6 +2,7 @@
 
 #include "../../json/JsonReader.h"
 #include "../../ndf/composition/wire/ByteWriter.h"
+#include "../../ndf/compatibility/native_pack/OverlayFormat.h"
 #include "../../extensions/trust/Sha256.h"
 #include <map>
 #include <optional>
@@ -140,16 +141,16 @@ struct BaselineDeclaration {
             const bool physical = parent.delivery == "append" || parent.delivery == "replace";
             Require(physical || parent.delivery == "layered", "Unsupported baseline delivery method");
             Require(!physical || (index == 0 && parent.formatVersion == 0), "Multiple or misplaced physical baselines");
-            Require(physical || parent.formatVersion == 1 || parent.formatVersion == 2,
+            Require(physical || parent.formatVersion == ndf::overlay::INDEPENDENT || parent.formatVersion == ndf::overlay::DEPENDENT,
                     "Unsupported dependent mod format");
             Require(parent.dependencies.size() <= index, "Baseline dependency is missing, cyclic or out of order");
             for (std::size_t dependency = 0; dependency < parent.dependencies.size(); ++dependency) {
                 Require(parent.dependencies[dependency] == parents[dependency].modId,
                         "Baseline dependency ordering conflicts with the exact parent prefix");
             }
-            Require(parent.formatVersion == 2 ? parent.baselineId.has_value() : !parent.baselineId.has_value(),
+            Require(parent.formatVersion == ndf::overlay::DEPENDENT ? parent.baselineId.has_value() : !parent.baselineId.has_value(),
                     "Dependent parent is missing its exact baseline identity");
-            Require(parent.formatVersion == 2 || parent.dependencies.empty(),
+            Require(parent.formatVersion == ndf::overlay::DEPENDENT || parent.dependencies.empty(),
                     "Independent parent declares dependent ordering");
         }
         std::optional<std::pair<std::string, std::string>> previous;

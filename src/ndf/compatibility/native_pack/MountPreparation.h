@@ -10,7 +10,7 @@
 #include "MountResult.h"
 #include "../../../mods/delivery/Manifest.h"
 #include "../../../mods/delivery/BaselineAdmission.h"
-#include "../../../mods/delivery/ResourceDelta.h"
+#include "../../composition/wire/SnapshotBinding.h"
 #include "../../composition/DocumentResolver.h"
 #include "../../resolution/DocumentRepository.h"
 #include "../../runtime/InterfaceRules.h"
@@ -114,6 +114,7 @@ private:
         std::string member;
         std::shared_ptr<const ArchiveFile> file;
         Digest stage;
+        std::string binding;
     };
 
     struct ResourceEvidence {
@@ -231,62 +232,8 @@ private:
     }
 
     void CaptureBaseline(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-                         wrg::mods::Delivery mode, unsigned int baseRevision) {
-        _effective = std::make_unique<EffectiveBaseline>(_gameDirectory, directory, mode, baseRevision);
-        __Fingerprint("effective-baseline");
-        __Fingerprint(wrg::mods::MetadataFile::Utf8(name.c_str()));
-        __Fingerprint(mode == wrg::mods::Delivery::Append ? "append" : "replace");
-        __Fingerprint(std::to_string(_effective->Revision()));
-        const auto metadata =
-            LockedPath::Exists(directory + L"\\mod.json") ? directory + L"\\mod.json" : directory + L"\\wrd_mod.json";
-        if (LockedPath::Exists(metadata)) {
-            __Read(metadata, root, 1024u * 1024u);
-        }
-        for (const auto &route : _effective->Routes()) {
-            const auto [lease, digest] = Pin(route.path);
-            __Fingerprint(wrg::mods::MetadataFile::Utf8(route.target.c_str()));
-            __Fingerprint(wrg::mods::MetadataFile::Utf8(RelativeGamePath(route.path).c_str()));
-            __Fingerprint(digest);
-            _targets.push_back({route.target, route.path, lease});
-        }
-        for (const auto &pack : _effective->TierPacks()) {
-            const auto [lease, digest] = Pin(pack.path);
-            __Fingerprint("baseline-tier");
-            __Fingerprint(wrg::mods::MetadataFile::Utf8(pack.target.c_str()));
-            __Fingerprint(digest);
-            _baselinePacks.push_back({pack.target, pack.path, lease});
-        }
-        const auto primary = _effective->Archives("NDF_Win.dat");
-        const auto prefix = directory + L"\\";
-        std::string ruleTarget = "NDF_Win.dat";
-        if (!primary.empty() && primary.back().size() > prefix.size() &&
-            _wcsnicmp(primary.back().c_str(), prefix.c_str(), prefix.size()) == 0) {
-            ruleTarget =
-                LayerPath::Relative(wrg::mods::MetadataFile::Utf8(primary.back().substr(prefix.size()).c_str()));
-        }
-        __Fingerprint(ruleTarget);
-        Location location{name, directory, _effective->TierDirectory(), ruleTarget, {}};
-        CaptureRules(location, root);
-        _locations.push_back(std::move(location));
-    }
-
-    void CaptureRules(const Location &location, const LockedPath &root) {
-        const auto rules = LayerPath::Child(location.directory, "towselect.rules.bin");
-        if (LockedPath::Exists(rules)) {
-            __Fingerprint("towselect.rules.bin");
-            _tow.Merge(__Read(rules, root, 64 * 1024), location.ruleTarget);
-            _classification->ModEvidence(wrg::mods::MetadataFile::Utf8(location.name.c_str()),
-                                         classification::ContentClassification::Gameplay("native.weapon-selection"));
-        }
-        const auto interfaceRules = LayerPath::Child(location.directory, "interface.rules.bin");
-        if (LockedPath::Exists(interfaceRules)) {
-            __Fingerprint("interface.rules.bin");
-            const auto bytes = __Read(interfaceRules, root, 52 + 256 * 80);
-            _interface.Merge(bytes);
-            _classification->ModEvidence(wrg::mods::MetadataFile::Utf8(location.name.c_str()),
-                                         classification::ContentClassification::ClassifyInterface(bytes));
-        }
-    }
+                         wrg::mods::Delivery mode, unsigned int baseRevision);
+    void CaptureRules(const Location &location, const LockedPath &root);
 
     const Input *EffectiveDocument(const std::string &family, const std::string &key, const Input *pristine) {
         if (!_effective) {
@@ -311,113 +258,7 @@ private:
     }
 
     void __Capture(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-                   const std::wstring &tier, const wrg::mods::BaselineAdmission::Entry *admission = nullptr) {
-        const auto manifestPath = LayerPath::Child(directory, "mod.json");
-        const LockedPath metadata(manifestPath, false);
-        metadata.RequireInside(root);
-        _classification->Retain(std::make_shared<ArchiveFile>(manifestPath));
-        const auto manifest = LayerManifest::Read(manifestPath);
-        if (manifest.format == 2 &&
-            (!admission || !admission->artifact.baseline ||
-             admission->artifact.baseline->Identity() != manifest.declaredBaseline->Identity())) {
-            throw std::runtime_error("Dependent NDF manifest has not passed complete parent admission");
-        }
-        if (manifest.declaredBaseline) {
-            __Fingerprint("dependent-baseline-v1");
-            __Fingerprint(manifest.declaredBaseline->Identity());
-        }
-        _classification->RegisterAlias(manifest.modId, name);
-        if (!_owners.insert(manifest.modId).second) {
-            throw std::runtime_error("Duplicate stable NDF mod identity: " + manifest.modId);
-        }
-        const auto tierName = std::filesystem::path(tier).filename().wstring();
-        const auto tierUtf8 = wrg::mods::MetadataFile::Utf8(tierName.c_str());
-        const auto ruleTarget = tierUtf8 + "/NDF_Win.dat";
-        __Fingerprint(wrg::mods::MetadataFile::Utf8(name.c_str()));
-        __Fingerprint(manifest.modId);
-        __Fingerprint(ruleTarget);
-        if (tierName.empty() || tierName.size() > 10 || tierName.find_first_not_of(L'0') == std::wstring::npos ||
-            (tierName.size() == 10 && tierName > L"4294967295")) {
-            throw std::runtime_error("Layered mod tier must be a positive native revision");
-        }
-        const auto *baseline = __Stock(manifest.baseline, "NDF_Win.dat");
-        if (_baseline && _baseline->digest != baseline->digest) {
-            throw std::runtime_error("Enabled mods declare different complete NDF baselines");
-        }
-        _baseline = baseline;
-        __Fingerprint(baseline->digest);
-        Location location{name, directory, tier, ruleTarget, {}};
-        for (const auto &pack : manifest.packs) {
-            const auto family = LayerPath::InventoryFamily(pack, tierUtf8);
-            const auto &archive = __Archive(LayerPath::Child(directory, pack), root);
-            archive.archive->RequireAssetOnly();
-            if (!location.native.emplace(family, &archive).second) {
-                throw std::runtime_error("Duplicate layered native archive family: " + family);
-            }
-            __Fingerprint("native-pack");
-            __Fingerprint(family);
-            __Fingerprint(archive.digest);
-            if (family.find('/') != std::string::npos) {
-                _families.try_emplace(family);
-            }
-        }
-        std::set<std::pair<std::string, std::string>> seen;
-        for (const auto &document : manifest.documents) {
-            const auto key = LayerPath::Lower(document.member);
-            if (!seen.emplace(document.family, key).second) {
-                throw std::runtime_error("Duplicate NDF document in layered mod: " + document.member);
-            }
-            const auto *carrier = __Stock(document.carrier, document.family);
-            if (document.family == "NDF_Win.dat" && carrier->digest != baseline->digest) {
-                throw std::runtime_error("NDF document carrier differs from the complete pristine baseline");
-            }
-            __Fingerprint(document.family);
-            __Fingerprint(document.member);
-            if (carrier) {
-                __Fingerprint(carrier->digest);
-            } else {
-                __Fingerprint("absent-pristine-container");
-            }
-            auto delta = std::make_shared<ArchiveFile>(LayerPath::Child(directory, document.delta));
-            delta->RequireInside(root);
-            if (!delta->Length() || delta->Length() > DocumentRepository::MAXIMUM_LAYER_BYTES) {
-                throw std::runtime_error("Layered document exceeds the input limit");
-            }
-            const auto deltaDigest = delta->Digest();
-            __Fingerprint(deltaDigest);
-            _classification->Input(LayerPath::Child(directory, document.delta), deltaDigest);
-            auto &family = _families[document.family];
-            if (document.family.find('/') != std::string::npos && !family.routes.empty() && carrier != family.carrier) {
-                throw std::runtime_error("Standalone NDF archive declares inconsistent carriers");
-            }
-            family.carrier = carrier;
-            auto [found, added] = family.routes.try_emplace(key, Route{document.member, carrier, {}});
-            if (!added && (bool(carrier) != bool(found->second.carrier) ||
-                           (carrier && found->second.carrier->digest != carrier->digest))) {
-                throw std::runtime_error("Layered NDF member declares inconsistent carriers");
-            }
-            if (const auto resources = _resourceKeys.find(document.family);
-                resources != _resourceKeys.end() && resources->second.contains(key)) {
-                throw std::runtime_error("Semantic NDF route collides with a resource delta");
-            }
-            DocumentRepository::LayerSource source{std::move(delta), manifest.modId, deltaDigest};
-            source.format = manifest.format;
-            if (manifest.declaredBaseline) {
-                source.stackIdentity = manifest.declaredBaseline->Identity();
-                auto canonicalMember = key;
-                std::replace(canonicalMember.begin(), canonicalMember.end(), '\\', '/');
-                if (const auto *expected =
-                        manifest.declaredBaseline->Find(LayerPath::Lower(document.family), canonicalMember)) {
-                    source.documentDigest = expected->digest;
-                    source.identityDigest = expected->identityDigest;
-                }
-            }
-            found->second.layers.push_back(std::move(source));
-        }
-        CaptureResources(manifest, location, root);
-        CaptureRules(location, root);
-        _locations.push_back(std::move(location));
-    }
+                   const std::wstring &tier, const wrg::mods::BaselineAdmission::Entry *admission = nullptr);
 
     static void __Add(Assets &assets, const std::shared_ptr<const ArchiveReader> &archive) {
         for (const auto &[key, entry] : archive->Entries()) {
@@ -515,218 +356,8 @@ private:
         return roster;
     }
 
-    MountResult __Build(const std::wstring &modsRoot, DocumentRepository &documents, unsigned int baseRevision) {
-        const PreparationMetrics::Scope stage(L"mount-preparation");
-        documents.Cache(LayerPath::Child(modsRoot, ".ndf-cache"));
-        PrepareClassification(documents);
-        _families["NDF_Win.dat"].carrier = _baseline;
-        bool stockRoutingAvailable = !_effective;
-        const auto &stockInventory = _effective ? *_effective : *_stockOnly;
-        std::set<std::string> stockFamilies;
-        for (const auto &[family, source] : _families) {
-            stockFamilies.insert(family);
-        }
-        for (const auto &location : _locations) {
-            for (const auto &[family, input] : location.native) {
-                stockFamilies.insert(family);
-            }
-        }
-        for (const auto &family : stockFamilies) {
-            for (const auto &path : stockInventory.StockArchives(family)) {
-                try {
-                    const auto &input = __Archive(path, _game);
-                    __Fingerprint("classification-stock-input");
-                    __Fingerprint(family);
-                    __Fingerprint(input.digest);
-                } catch (const std::exception &) {
-                    _classification->Unresolved("stock-family-input-unavailable: " + family);
-                    stockRoutingAvailable = false;
-                }
-            }
-        }
-        std::map<std::string, std::vector<const Input *>> native;
-        for (auto &[family, source] : _families) {
-            const bool standalone = family.find('/') != std::string::npos;
-            if (standalone && source.routes.empty() && LockedPath::Exists(LayerPath::Child(_gameDirectory, family))) {
-                source.carrier = __Stock(family, family);
-                __Fingerprint("standalone-stock");
-                __Fingerprint(family);
-                __Fingerprint(source.carrier->digest);
-            }
-            source.effective = source.carrier;
-            if (_effective && (family == "NDF_Win.dat" || standalone)) {
-                const auto paths = _effective->Archives(family);
-                source.effective = paths.empty() ? nullptr : &__Archive(paths.back(), _game);
-                __Fingerprint("effective-archive");
-                __Fingerprint(family);
-                if (source.effective) {
-                    __Fingerprint(source.effective->digest);
-                } else {
-                    __Fingerprint("absent");
-                }
-            }
-            for (auto &[key, route] : source.routes) {
-                route.effective = EffectiveDocument(family, key, route.carrier);
-            }
-            native.emplace(family, __Native(family));
-        }
-        PrepareResourceInputs();
-        const auto fingerprint = LayerPath::Lower(Sha256::Hex(_fingerprint.Finish()));
-        _classification->MountIdentity(fingerprint);
-        const auto directory = LayerPath::Child(modsRoot, ".virtual-ndf/" + fingerprint);
-        MountResult output;
-        output.SetBaseline(_effective ? _effective->TierDirectory() : std::wstring{},
-                           _effective ? _effective->Revision() : baseRevision);
-        if (_effective) {
-            for (const auto &pack : _baselinePacks) {
-                output.AddTierPack(_locations.front().name, pack.name, pack.path, pack.lease);
-            }
-        }
-        for (const auto &location : _locations) {
-            for (const auto &[family, input] : location.native) {
-                if (family.find('/') == std::string::npos) {
-                    output.AddTierPack(location.name, wrg::mods::MetadataFile::Wide(family), input->path,
-                                       input->archive);
-                }
-            }
-        }
-        VirtualDocumentStorage storage;
-        std::shared_ptr<const ArchiveView> primary;
-        for (auto &[family, source] : _families) {
-            Assets assets;
-            const bool main = family == "NDF_Win.dat";
-            const bool standalone = family.find('/') != std::string::npos;
-            if ((main || standalone) && source.effective) {
-                __Add(assets, source.effective->archive);
-            } else if (standalone && !_effective && LockedPath::Exists(LayerPath::Child(_gameDirectory, family))) {
-                throw std::runtime_error("New standalone NDF archive already exists in game data");
-            }
-            for (auto overlay : native.at(family)) {
-                __Add(assets, overlay->archive);
-            }
-            ComposeResources(family, assets, storage);
-            __Resolve(family, source, assets, documents, _baselineOwner);
-            documents.Prepare(family);
-            for (const auto &[key, route] : source.routes) {
-                assets.at(key).checksum = documents.Checksum(family, key);
-            }
-            const auto *carrier = main || standalone          ? source.effective
-                                  : native.at(family).empty() ? source.carrier
-                                                              : native.at(family).back();
-            if (!carrier && !native.at(family).empty()) {
-                carrier = native.at(family).back();
-            }
-            const auto sector = carrier ? carrier->archive->Sector() : 8192;
-            if (stockRoutingAvailable && !main && !standalone) {
-                for (auto &[key, asset] : assets) {
-                    if (!asset.document) {
-                        continue;
-                    }
-                    asset.resource = storage.Admit(asset.document, asset.checksum);
-                    if (asset.publish) {
-                        asset.publish(asset.resource);
-                    }
-                    asset.document = {};
-                    asset.publish = {};
-                }
-            }
-            auto view = ArchiveView::Build(sector, assets, storage);
-            auto path = LayerPath::Child(directory, family);
-            output.AddPack(wrg::mods::MetadataFile::Wide(LayerPath::Member(family)), path, view);
-            if (stockRoutingAvailable) {
-                try {
-                    const auto target = stockInventory.StockTarget(family);
-                    auto stockView = view;
-                    auto stockPath = path;
-                    if (!main && !standalone) {
-                        Assets replacement;
-                        const auto terminal =
-                            LayerPath::Child(_gameDirectory, wrg::mods::MetadataFile::Utf8(target.c_str()));
-                        if (const auto admitted = _inputs.find(terminal); admitted != _inputs.end()) {
-                            __Add(replacement, admitted->second.archive);
-                        } else if (LockedPath::Exists(terminal)) {
-                            throw std::runtime_error("Stock terminal archive was not admitted");
-                        }
-                        for (const auto &[key, asset] : assets) {
-                            replacement.insert_or_assign(key, asset);
-                        }
-                        stockView = ArchiveView::Build(sector, replacement, storage);
-                        stockPath = LayerPath::Child(directory, "__stock__/" + family);
-                    }
-                    output.AddStockPack(target, std::move(stockPath), std::move(stockView));
-                } catch (const std::exception &) {
-                    stockRoutingAvailable = false;
-                }
-            }
-            if (main) {
-                primary = std::move(view);
-            }
-        }
-        for (const auto &family : stockFamilies) {
-            if (!stockRoutingAvailable || _families.contains(family)) {
-                continue;
-            }
-            try {
-                const auto target = stockInventory.StockTarget(family);
-                const auto terminal = LayerPath::Child(_gameDirectory, wrg::mods::MetadataFile::Utf8(target.c_str()));
-                Assets replacement;
-                if (const auto admitted = _inputs.find(terminal); admitted != _inputs.end()) {
-                    __Add(replacement, admitted->second.archive);
-                } else if (LockedPath::Exists(terminal)) {
-                    throw std::runtime_error("Stock terminal archive was not admitted");
-                }
-                const auto overlays = __Native(family);
-                for (const auto *overlay : overlays) {
-                    __Add(replacement, overlay->archive);
-                }
-                const auto sector = overlays.empty() ? 8192 : overlays.back()->archive->Sector();
-                auto view = ArchiveView::Build(sector, replacement, storage);
-                output.AddStockPack(target, LayerPath::Child(directory, "__stock__/" + family), std::move(view));
-            } catch (const std::exception &) {
-                stockRoutingAvailable = false;
-            }
-        }
-        BuildOpaqueResources(directory, output);
-        for (const auto &target : _targets) {
-            auto path = target.path;
-            if (PrimaryTarget(target.name)) {
-                path = LayerPath::Child(directory, "NDF_Win.dat");
-            }
-            output.AddTarget(target.name, std::move(path), target.lease);
-        }
-        for (const auto &location : _locations) {
-            output.AddTarget(RelativeGamePath(LayerPath::Child(location.directory, location.ruleTarget)),
-                             LayerPath::Child(directory, "NDF_Win.dat"), primary);
-        }
-        const auto hollowPath = LayerPath::Child(directory, "__hollow__/empty.dat");
-        output.CompleteLinkedRoster(_effective ? _effective->LinkedRoster() : __LinkedRoster(baseRevision), hollowPath,
-                                    ArchiveView::Build(8192, {}, storage));
-        if (_tow.Present() || _interface.Present()) {
-            __Rules(directory, *primary, output);
-        }
-        FinalizeClassification(output, documents);
-        output.CompleteStockRoutes(stockRoutingAvailable);
-        wrg_log(L"NDF-VIRTUAL-MOUNT", wrg::mods::MetadataFile::Wide(fingerprint).c_str(), directory.c_str());
-        return output;
-    }
-
-    void __Rules(const std::wstring &directory, const ArchiveView &ndf, MountResult &output) {
-        const auto digest = _tow.Present() ? ndf.Digest() : Digest{};
-        const auto interfaceBytes = _interface.Present() ? _interface.Encode() : std::vector<std::uint8_t>{};
-        for (const auto &mod : _locations) {
-            const auto prefix = "runtime/" + wrg::mods::MetadataFile::Utf8(mod.name.c_str()) + "/";
-            if (_tow.Present()) {
-                auto file = std::make_shared<MemoryVirtualFile>(_tow.Encode(mod.ruleTarget, digest));
-                const auto path = LayerPath::Child(directory, prefix + "towselect.rules.bin");
-                output.AddRuntime(mod.name, L"towselect.rules.bin", path, file);
-            }
-            if (_interface.Present()) {
-                const auto path = LayerPath::Child(directory, prefix + "interface.rules.bin");
-                output.AddRuntime(mod.name, L"interface.rules.bin", path,
-                                  std::make_shared<MemoryVirtualFile>(interfaceBytes));
-            }
-        }
-    }
+    MountResult __Build(const std::wstring &modsRoot, DocumentRepository &documents, unsigned int baseRevision);
+    void __Rules(const std::wstring &directory, const ArchiveView &ndf, MountResult &output);
 
     void CaptureResources(const LayerManifest &manifest, Location &location, const LockedPath &root);
     void PrepareResourceInputs();
@@ -770,3 +401,6 @@ private:
 
 #include "MountClassification.h"
 #include "MountResources.h"
+#include "MountCapture.h"
+#include "MountPublication.h"
+#include "MountBaseline.h"

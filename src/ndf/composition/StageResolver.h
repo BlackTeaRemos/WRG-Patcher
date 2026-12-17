@@ -14,6 +14,9 @@ public:
     using Bytes = std::vector<std::uint8_t>;
     using Observer = std::function<void(const Document *, const LayerDelta &)>;
 
+    using Derivation = std::function<void(std::size_t, LayerDelta &, const Document *,
+                                          const std::optional<LayerDelta::Digest> &)>;
+
     struct Result {
         std::optional<Document> pristine;
         std::optional<Document> baseline;
@@ -21,7 +24,8 @@ public:
     };
 
     static Result Compose(std::optional<Bytes> pristineBytes, std::optional<Bytes> effectiveBytes,
-                          const std::vector<LayerDelta> &layers, const std::string &baselineOwner,
+                          std::vector<LayerDelta> &layers, const std::string &baselineOwner,
+                          const Derivation &derive,
                           const Observer &observer = {}, bool retainEvidence = false) {
         if (layers.size() > 32) {
             throw std::runtime_error("NDF stage exceeds the supported layer count");
@@ -71,7 +75,7 @@ public:
         effectiveBytes.reset();
         std::set<std::string> owners;
         for (std::size_t index = 0; index < layers.size();) {
-            const auto &layer = layers[index];
+            auto &layer = layers[index];
             if (!owners.insert(layer.modId).second) {
                 throw std::runtime_error("Duplicate NDF mod identity in resolved parent stages");
             }
@@ -94,6 +98,7 @@ public:
                         stageDigest = pristineDigest;
                     }
                 }
+                derive(index, layer, current ? &*current : nullptr, stageDigest);
                 if (layer.baseline != stageDigest) {
                     throw std::runtime_error("Dependent NDF document does not match its exact resolved parent stage");
                 }
@@ -120,6 +125,9 @@ public:
             if (first == 0 && !baselineOwner.empty() && bool(current) != bool(result.pristine)) {
                 throw std::runtime_error(
                     "Independent NDF content conflicts with effective document creation or removal");
+            }
+            for (auto position = first; position < index; ++position) {
+                derive(position, layers[position], result.pristine ? &*result.pristine : nullptr, pristineDigest);
             }
             const auto independent = std::span(layers).subspan(first, index - first);
             for (const auto &independentLayer : independent) {

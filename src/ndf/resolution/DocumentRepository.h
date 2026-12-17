@@ -5,6 +5,7 @@
 #include "../compatibility/native_pack/ArchiveReader.h"
 #include "../composition/DocumentResolver.h"
 #include "../composition/StageResolver.h"
+#include "../composition/wire/DocumentSnapshot.h"
 #include "../memory/PreparationHeap.h"
 #include "PreparationWorkers.h"
 #include "ndf/RuntimeApi.h"
@@ -25,9 +26,11 @@ public:
     static constexpr std::uint32_t MAXIMUM_LAYER_BYTES = 512u * 1024u * 1024u;
 
     struct LayerSource {
-        std::shared_ptr<const ArchiveFile> file;
+        std::shared_ptr<const ArchiveFile> archive;
         std::string owner;
-        std::optional<cache::DocumentCache::Digest> digest;
+        std::uint32_t offset = 0;
+        std::uint32_t payloadSize = 0;
+        std::uint32_t provenanceSize = 0;
         std::uint32_t format = 1;
         std::optional<cache::DocumentCache::Digest> stackIdentity;
         std::optional<cache::DocumentCache::Digest> documentDigest;
@@ -52,10 +55,12 @@ public:
         }
         std::uint64_t extent = 0;
         for (const auto &layer : layers) {
-            if (!layer.file || !layer.file->Length() || layer.owner.empty()) {
-                throw std::runtime_error("Invalid captured NDF layer source");
+            const auto size = static_cast<std::uint64_t>(layer.payloadSize) + layer.provenanceSize;
+            if (!layer.archive || !layer.payloadSize || !layer.provenanceSize || layer.owner.empty() ||
+                layer.offset + size > layer.archive->Length()) {
+                throw std::runtime_error("Invalid captured NDAF record");
             }
-            extent += layer.file->Length();
+            extent += size;
             if (extent > MAXIMUM_LAYER_BYTES) {
                 throw std::runtime_error("Captured NDF route exceeds aggregate layer extent");
             }
@@ -294,7 +299,7 @@ private:
                 result += ", ";
             }
             result += source.layers[index].owner + "@" +
-                      wrg::mods::MetadataFile::Utf8(source.layers[index].file->Path().c_str());
+                      wrg::mods::MetadataFile::Utf8(source.layers[index].archive->Path().c_str());
         }
         return result + "]";
     }
@@ -360,7 +365,7 @@ private:
             bytes += 24 * DecodedBytes(source.effective, key);
         }
         for (const auto &layer : source.layers) {
-            bytes += 8ull * layer.file->Length();
+            bytes += 8ull * layer.payloadSize + layer.provenanceSize;
         }
         return bytes;
     }
@@ -386,161 +391,7 @@ private:
         return {prepared.encoded, prepared.checksum, prepared.evidence};
     }
 
-    Prepared ResolveDocument(const Key &key, const Source &source) const {
-        const auto pristineDigest = MemberDigest(source.pristine, key.second);
-        const auto effectiveDigest = MemberDigest(source.effective, key.second);
-        std::vector<cache::DocumentCache::Layer> identities;
-        identities.reserve(source.layers.size());
-        for (const auto &layer : source.layers) {
-            auto digest = layer.digest ? *layer.digest : layer.file->Digest();
-            if (layer.stackIdentity) {
-                composition::ByteWriter bound;
-                bound.Bytes(digest);
-                bound.Bytes(*layer.stackIdentity);
-                bound.Text(source.baselineOwner);
-                bound.Byte(layer.identityDigest ? 1 : 0);
-                if (layer.identityDigest) {
-                    bound.Bytes(*layer.identityDigest);
-                }
-                digest = Sha256::Digest(std::move(bound).Finish());
-            }
-            identities.push_back({layer.owner, digest});
-        }
-        const auto identity = cache::DocumentCache::Key(key.first, key.second, pristineDigest, effectiveDigest,
-                                                        identities, CACHE_VERSIONS);
-        std::optional<cache::DocumentCache::Entry> cached;
-        if (_cache) {
-            std::string failure;
-            cached = _cache->Load(identity, EVIDENCE_VERSION, &failure);
-            if (cached && cached->evidence) {
-                try {
-                    auto evidence = Evidence::Decode(*cached->evidence);
-                    if (Matches(evidence, source)) {
-                        if (PreparationMetrics::Enabled()) {
-                            CacheDiagnostic("hit", key.second.c_str());
-                        }
-                        return {std::move(cached->encoded), cached->checksum, std::move(evidence)};
-                    }
-                } catch (const std::exception &error) {
-                    CacheDiagnostic("evidence-miss", error.what());
-                }
-            }
-            if (!cached && PreparationMetrics::Enabled()) {
-                CacheDiagnostic("miss", failure.c_str());
-            }
-        }
-        std::vector<composition::LayerDelta> deltas;
-        deltas.reserve(source.layers.size());
-        {
-            const PreparationMetrics::Scope stage(L"delta-decode");
-            for (const auto &layer : source.layers) {
-                auto delta = composition::LayerDeltaReader::Decode(layer.file->Read(0, layer.file->Length()));
-                if (delta.modId != layer.owner || LayerPath::Lower(LayerPath::Member(delta.path)) != key.second) {
-                    throw std::runtime_error("NDF delta does not match its captured owner and member");
-                }
-                const bool absentStage = layer.documentDigest && layer.identityDigest &&
-                                         *layer.documentDigest == Sha256::Digest(std::span<const std::uint8_t>{}) &&
-                                         *layer.identityDigest == composition::StageIdentity::EmptyMapDigest();
-                if (delta.format != layer.format || delta.declaredBaseline != layer.stackIdentity ||
-                    (delta.format == 2 &&
-                     (bool(layer.documentDigest) != bool(layer.identityDigest) ||
-                      (layer.documentDigest &&
-                       (absentStage ? delta.baseline.has_value() : delta.baseline != layer.documentDigest))))) {
-                    throw std::runtime_error("Dependent NDF delta differs from its captured composition contract");
-                }
-                delta.admittedBaseline = layer.stackIdentity;
-                delta.admittedIdentity = layer.identityDigest;
-                deltas.push_back(std::move(delta));
-            }
-        }
-        std::optional<Evidence> evidence;
-        const auto observer = [&](const composition::Document *pristine, const composition::Document *baseline,
-                                  const composition::Document &effective,
-                                  const std::vector<composition::LayerDelta> &layers, bool exactTopology) {
-            const bool emitted = !layers.empty() && baseline != &effective;
-            evidence = classification::ContentClassification::AnalyzeDocument(pristine, baseline, effective, layers,
-                                                                              exactTopology, key.second, emitted);
-        };
-        auto pristine = ReadMember(source.pristine, key.second);
-        Bytes encoded;
-        const bool dependent =
-            std::any_of(deltas.begin(), deltas.end(), [](const auto &layer) { return layer.format == 2; });
-        if (dependent) {
-            std::map<std::string, classification::ReportPair> contributions;
-            auto result = composition::StageResolver::Compose(
-                std::move(pristine), ReadMember(source.effective, key.second), deltas, source.baselineOwner,
-                [&](const composition::Document *stage, const composition::LayerDelta &layer) {
-                    auto inspected = classification::DocumentClassifier::InspectLayer(
-                        stage, stage ? classification::DocumentClassifier::LabelDependencies(*stage) : 0, layer);
-                    if ((!stage || stage->originalTopologyUnique) &&
-                        classification::TextureRules::Layer(stage, layer) &&
-                        (inspected.report.gameplay || inspected.report.presentation || inspected.report.unknown)) {
-                        const auto texture =
-                            classification::ContentClassification::LocalPresentation("ndf.unit-texture-document/v2");
-                        inspected = {texture, texture};
-                    }
-                    contributions.emplace(layer.modId, std::move(inspected));
-                },
-                true);
-            observer(result.pristine ? &*result.pristine : nullptr, result.baseline ? &*result.baseline : nullptr,
-                     result.document, deltas,
-                     (!result.pristine || result.pristine->originalTopologyUnique) &&
-                         (!result.baseline || result.baseline->originalTopologyUnique) &&
-                         result.document.originalTopologyUnique);
-            for (auto &contribution : evidence->layers) {
-                const auto found = contributions.find(contribution.modId);
-                if (found != contributions.end()) {
-                    contribution.report = std::move(found->second.report);
-                    contribution.strictReport = std::move(found->second.strictReport);
-                }
-            }
-            result.pristine.reset();
-            result.baseline.reset();
-            contributions.clear();
-            deltas.clear();
-            if (cached) {
-                encoded = std::move(cached->encoded);
-            } else {
-                auto bytes = composition::DocumentWriter::Write(result.document);
-                composition::DocumentEmissionValidation::Check(result.document, bytes);
-                result.document = {};
-                const auto digest = Sha256::Digest(bytes);
-                encoded = composition::DocumentCompression::Encode(std::move(bytes));
-                if (Sha256::Digest(composition::DocumentCompression::Decode(std::span<const std::uint8_t>(encoded))) !=
-                    digest) {
-                    throw std::runtime_error("Dependent NDF compression readback differs");
-                }
-            }
-        } else if (cached) {
-            if (pristineDigest == effectiveDigest) {
-                composition::DocumentResolver::Inspect(std::move(pristine), deltas, observer);
-            } else {
-                composition::DocumentResolver::Inspect(std::move(pristine), ReadMember(source.effective, key.second),
-                                                       deltas, observer);
-            }
-            encoded = std::move(cached->encoded);
-        } else if (pristineDigest == effectiveDigest) {
-            encoded = composition::DocumentResolver::ResolveEncoded(std::move(pristine), deltas, observer);
-        } else {
-            encoded = composition::DocumentResolver::ResolveEncoded(
-                std::move(pristine), ReadMember(source.effective, key.second), deltas, observer);
-        }
-        if (!evidence) {
-            throw std::runtime_error("NDF preparation omitted classification evidence");
-        }
-        const auto checksum = cached ? cached->checksum : ArchiveDigest(encoded);
-        if (_cache) {
-            try {
-                std::string failure;
-                if (!_cache->Store(identity, encoded, checksum, EVIDENCE_VERSION, evidence->Encode(), &failure)) {
-                    CacheDiagnostic("write-skipped", failure.c_str());
-                }
-            } catch (const std::exception &error) {
-                CacheDiagnostic("evidence-skipped", error.what());
-            }
-        }
-        return {std::move(encoded), checksum, std::move(*evidence)};
-    }
+    Prepared ResolveDocument(const Key &key, const Source &source) const;
 
     std::map<Key, std::shared_ptr<Source>> _entries;
     mutable std::mutex _read;
@@ -552,3 +403,5 @@ private:
 };
 
 }
+
+#include "ResolveDocument.h"

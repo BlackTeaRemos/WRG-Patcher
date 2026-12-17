@@ -96,6 +96,7 @@ private:
         }
     }
 
+public:
     static ObjectIdentity ReadIdentity(ByteReader &reader) {
         switch (reader.Byte()) {
         case 0:
@@ -120,6 +121,7 @@ private:
         }
     }
 
+private:
     static PortableValue::Name ReadName(ByteReader &reader) {
         auto count = reader.Count(4);
         if (count > 256) {
