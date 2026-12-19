@@ -23,16 +23,60 @@ public:
         return false;
     }
 
-    void Expect(char expected) {
-        JsonSyntaxValidator::ValidateToken(Consume(expected));
-    }
+    void Expect(char expected) { JsonSyntaxValidator::ValidateToken(Consume(expected)); }
 
     std::string ReadString() {
         __SkipWhitespace();
         return JsonStringReader::Read(_text, _position);
     }
 
-    bool NextMember(bool& first, std::string& name) {
+    unsigned char ReadByte() {
+        __SkipWhitespace();
+        const auto begin = _position;
+        unsigned value = 0;
+        while (_position < _text.size() && _text[_position] >= '0' && _text[_position] <= '9') {
+            value = value * 10 + static_cast<unsigned>(_text[_position++] - '0');
+            if (value > 255) {
+                throw std::runtime_error("JSON byte exceeds its numeric range");
+            }
+        }
+        if (_position == begin || (_position - begin > 1 && _text[begin] == '0')) {
+            throw std::runtime_error("Invalid JSON byte");
+        }
+        return static_cast<unsigned char>(value);
+    }
+
+    void ReadNull() {
+        __SkipWhitespace();
+        __ReadLiteral("null");
+    }
+
+    bool ReadBoolean() {
+        __SkipWhitespace();
+        JsonSyntaxValidator::ValidateValue(_text, _position);
+        const bool value = _text[_position] == 't';
+        __ReadLiteral(value ? "true" : "false");
+        return value;
+    }
+
+    std::string ReadInteger() {
+        __SkipWhitespace();
+        const auto begin = _position;
+        JsonNumberValidator::Validate(_text, _position);
+        auto value = std::string(_text.substr(begin, _position - begin));
+        if (value.find_first_of(".eE") != std::string::npos) {
+            throw std::runtime_error("Semantic manifest numbers must be integers");
+        }
+        return value == "-0" ? "0" : value;
+    }
+
+    char ValueKind() {
+        __SkipWhitespace();
+        JsonSyntaxValidator::ValidateValue(_text, _position);
+        return _text[_position];
+    }
+
+    bool NextMember(bool &first, std::string &name) {
         if (Consume('}')) {
             return false;
         }
@@ -45,7 +89,7 @@ public:
         return true;
     }
 
-    bool NextElement(bool& first) {
+    bool NextElement(bool &first) {
         if (Consume(']')) {
             return false;
         }
@@ -54,6 +98,13 @@ public:
         }
         first = false;
         return true;
+    }
+
+    std::string ReadRawValue() {
+        __SkipWhitespace();
+        const auto start = _position;
+        SkipValue();
+        return std::string(_text.substr(start, _position - start));
     }
 
     void SkipValue(unsigned int depth = 0) {

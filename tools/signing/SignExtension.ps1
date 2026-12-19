@@ -4,9 +4,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z')]
     [string]$version,
-    [Parameter(Mandatory = $true)]
     [ValidatePattern('\A[0-9A-Fa-f]{64}\z')]
-    [string]$gameSha256
+    [string]$gameSha256 = ('0' * 64)
 )
 
 $ErrorActionPreference = 'Stop'

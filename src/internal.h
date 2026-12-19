@@ -43,6 +43,11 @@ extern ReadFile_t     realReadFile;
 int  wrg_hook_all(const char *func, void *repl);   // patch import in all modules
 void wrg_install_loadlib_rehook(void);             // re-run hooks on LoadLibrary
 void wrg_rehook_known(void);                        // re-apply all our hooks
+#ifdef __cplusplus
+void wrg_require_layered_hooks(void) noexcept(false);
+#else
+void wrg_require_layered_hooks(void);
+#endif
 
 WrgResult wrg_redirect_add(const char *tail, const char *realpath);
 // returns 1 + fills out (MAX_PATH wchars) if `name` should be redirected
@@ -86,8 +91,13 @@ int         wrg_version_matches(const char *required);  // manifest gate
 
 void        wrg_version_anchor_init(void);     // lift engine build-number ceiling (opt-in)
 
-void         wrg_revision_read_base(void);     // read the stamp, change nothing
+#ifdef __cplusplus
+void         wrg_revision_read_base(void) noexcept(false); // read the stamp, change nothing
+void         wrg_revision_init(void) noexcept(false);
+#else
+void         wrg_revision_read_base(void);
 void         wrg_revision_init(void);
+#endif
 unsigned int wrg_revision_declared(void);      // 0 when unpatched
 unsigned int wrg_revision_base(void);          // the revision the exe states
 
@@ -95,7 +105,22 @@ void wrg_ipc_start(void);   // spawn named-pipe control thread
 
 // mod-provided map packs: attribute probes + Maps dir enumeration injection
 void wrg_install_mapdir_hooks(void);
+#ifdef __cplusplus
+void wrg_ndf_prepare(void) noexcept(false);
+void wrg_tier_resolve_all(unsigned int baseRevision) noexcept(false);
+#else
+void wrg_ndf_prepare(void);
 void wrg_tier_resolve_all(unsigned int baseRevision);
+#endif
+int  wrg_layered_active(void);
+int  wrg_layered_resolve(const wchar_t *name, wchar_t *out);
+int  wrg_virtual_file_attributes(const wchar_t *path, WIN32_FILE_ATTRIBUTE_DATA *info);
+int  wrg_layered_data_path(const wchar_t *name);
+int  wrg_layered_relative_path(const wchar_t *name, wchar_t *out);
+int  wrg_layered_tier_directory(const wchar_t *name, wchar_t *out);
+int  wrg_layered_directory(const wchar_t *name);
+int  wrg_layered_directory_entries(const wchar_t *name, wchar_t (*names)[MAX_PATH], int capacity);
+int  wrg_layered_pack_names(const wchar_t *id, const wchar_t **out, int capacity);
 int  wrg_tier_count(void);
 unsigned int wrg_mods_pin_revision(void);
 int  wrg_tier_children_of(const wchar_t *parent, const wchar_t **out, int capacity);

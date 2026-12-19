@@ -40,7 +40,7 @@ private:
         while (reader.NextMember(first, member)) {
             if (member == "nations") {
                 validator.ValidateNationsField();
-                __ReadNations(reader, registry, validator);
+                __ReadNations(reader, registry, validator, path);
             } else {
                 reader.SkipValue(1);
             }
@@ -48,7 +48,8 @@ private:
         reader.Finish();
     }
 
-    static void __ReadNations(JsonReader& reader, NationRegistry& registry, NationManifestValidator& validator) {
+    static void __ReadNations(JsonReader& reader, NationRegistry& registry, NationManifestValidator& validator,
+                             const std::wstring& path) {
         reader.Expect('[');
         bool first = true;
         while (reader.NextElement(first)) {

@@ -11,24 +11,27 @@
 #include "internal.h"
 #include "wp_util.h"
 #include <shlwapi.h>
+#include <string>
+#include <vector>
+#include <map>
+#include <memory>
+#include <algorithm>
+#include <stdexcept>
 #pragma comment(lib, "shlwapi.lib")
 
-#define WRG_MAX_MAPDIR_FINDS  8
-#define WRG_MAX_INJECT        64
-
 typedef struct {
-    HANDLE  real;                              // INVALID_HANDLE_VALUE once drained
-    int     realDrained;
-    int     ansi;                              // WRG_FIND_ANSI when opened via the A surface
-    int     next;                              // cursor into names
-    int     count;
-    int     directories;                       // entries are dirs, stat'd from `dir`
-    wchar_t names[WRG_MAX_INJECT][MAX_PATH];   // injected file names (no dir)
-    wchar_t dir[MAX_PATH];                     // mods\<mod> dir each name lives in
-    wchar_t sub[MAX_PATH];                     // the Maps sub path, for stat
+    HANDLE real;
+    int realDrained;
+    int ansi;
+    std::size_t next;
+    int onlyDirectories;
+    int directories;
+    std::vector<std::wstring> names;
+    wchar_t dir[MAX_PATH];
+    wchar_t sub[MAX_PATH];
 } MapFind;
 
-static MapFind *g_finds[WRG_MAX_MAPDIR_FINDS];
+static std::map<HANDLE, std::unique_ptr<MapFind>> g_finds;
 
 typedef DWORD  (WINAPI *GetFileAttributesW_t)(LPCWSTR);
 typedef DWORD  (WINAPI *GetFileAttributesA_t)(LPCSTR);
@@ -45,6 +48,11 @@ typedef BOOL   (WINAPI *FindClose_t)(HANDLE);
 static GetFileAttributesW_t   realGFAW;
 static GetFileAttributesA_t   realGFAA;
 static GetFileAttributesExW_t realGFAEW;
+
+static bool resolved_attributes(const wchar_t* path, WIN32_FILE_ATTRIBUTE_DATA* info) {
+    return wrg_virtual_file_attributes(path, info)
+        || realGFAEW(path, GetFileExInfoStandard, info) != FALSE;
+}
 static GetFileAttributesExA_t realGFAEA;
 static FindFirstFileW_t       realFFFW;
 static FindFirstFileA_t       realFFFA;
@@ -85,7 +93,7 @@ static const wchar_t *find_insensitive(const wchar_t *haystack, const wchar_t *n
 // The game-relative sub path of an enumeration we serve, or 0.
 static int mapdir_pattern_split(const wchar_t *pattern, wchar_t *sub, wchar_t *spec,
                                 int *directories) {
-    if (!pattern) {
+    if (!pattern || wcslen(pattern) >= MAX_PATH) {
         return 0;
     }
     wchar_t normalized[MAX_PATH];
@@ -96,6 +104,27 @@ static int mapdir_pattern_split(const wchar_t *pattern, wchar_t *sub, wchar_t *s
         return 0;
     }
     *lastSlash = 0;
+    if (wrg_layered_active()) {
+        if (!wrg_layered_relative_path(normalized, sub)) {
+            return 0;
+        }
+        const auto under = [](const wchar_t* path, const wchar_t* root) {
+            const auto length = wcslen(root);
+            return wcslen(path) >= length && _wcsnicmp(path, root, length) == 0
+                && (path[length] == L'\0' || path[length] == L'\\');
+        };
+        if (under(sub, L"Maps\\WarGame\\PC")) {
+            *directories = 0;
+        } else if (under(sub, L"Data\\WarGame\\PC")) {
+            *directories = 1;
+        } else if ((under(sub, L"Data") || under(sub, L"Maps")) && wrg_layered_directory(normalized)) {
+            *directories = 0;
+        } else {
+            return 0;
+        }
+        wp::copy_truncated(spec, lastSlash + 1, MAX_PATH);
+        return 1;
+    }
     // Absolute patterns carry "...\Maps\..."; a relative pattern (the game's
     // working directory IS the install dir) starts with "Maps\" outright.
     const wchar_t *marker = find_insensitive(normalized, L"\\Maps\\");
@@ -129,7 +158,14 @@ static const wchar_t *mapdir_parent_revision(const wchar_t *sub) {
     return lastSlash ? lastSlash + 1 : sub;
 }
 
+static std::wstring mapdir_game_path(const wchar_t* relative) {
+    return std::wstring(g_gamedir) + L"\\" + relative;
+}
+
 static int mapdir_tier_directory(const wchar_t *sub, wchar_t *out) {
+    if (wrg_layered_active()) {
+        return wrg_layered_tier_directory(mapdir_game_path(sub).c_str(), out);
+    }
     const wchar_t *lastSlash = wcsrchr(sub, L'\\');
     if (!lastSlash) {
         return 0;
@@ -147,14 +183,67 @@ static int mapdir_tier_directory(const wchar_t *sub, wchar_t *out) {
     return wrg_tier_dir_by_id(leaf, out);
 }
 
-// Fill `find` with the packs a declared tier holds that the game tree lacks.
+static void mapdir_add_name(MapFind* find, const wchar_t* name, const wchar_t* spec) {
+    if (PathMatchSpecW(name, spec) && std::none_of(find->names.begin(), find->names.end(),
+        [&](const auto& old) { return _wcsicmp(old.c_str(), name) == 0; })) {
+        find->names.emplace_back(name);
+    }
+}
+
+static void mapdir_collect_composed(MapFind* find, const wchar_t* sub, const wchar_t* spec, int includeExisting = 0) {
+    const int count = wrg_layered_directory_entries(mapdir_game_path(sub).c_str(), nullptr, 0);
+    if (count <= 0) {
+        return;
+    }
+    std::unique_ptr<wchar_t[][MAX_PATH]> names(new wchar_t[count][MAX_PATH]);
+    if (wrg_layered_directory_entries(mapdir_game_path(sub).c_str(), names.get(), count) != count) {
+        throw std::logic_error("Layered directory inventory changed after startup");
+    }
+    for (int index = 0; index < count; ++index) {
+        wchar_t gamePath[MAX_PATH];
+        int written = _snwprintf(gamePath, MAX_PATH, L"%ls\\%ls\\%ls", g_gamedir, sub, names[index]);
+        if (written >= 0 && written < MAX_PATH && (includeExisting || realGFAW(gamePath) == INVALID_FILE_ATTRIBUTES)) {
+            mapdir_add_name(find, names[index], spec);
+        }
+    }
+}
+
 static void mapdir_collect_tier_packs(MapFind *find, const wchar_t *tierDir,
                                       const wchar_t *sub, const wchar_t *spec) {
-    find->count = 0;
+    find->names.clear();
     wp::copy_truncated(find->sub, sub, MAX_PATH);
     wp::copy_truncated(find->dir, tierDir, MAX_PATH);
+    mapdir_collect_composed(find, sub, spec, 1);
+    const wchar_t* id = mapdir_parent_revision(sub);
+    const bool layered = wrg_layered_active() != 0;
+    if (layered) {
+        const int count = wrg_layered_pack_names(id, nullptr, 0);
+        std::vector<const wchar_t*> names(count);
+        if (wrg_layered_pack_names(id, names.data(), count) != count) {
+            throw std::logic_error("Layered tier inventory changed after startup");
+        }
+        for (const auto* name : names) {
+            wchar_t virtualPath[MAX_PATH], resolved[MAX_PATH];
+            const int length = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", sub, name);
+            if (length >= 0 && length < MAX_PATH && wrg_layered_resolve(mapdir_game_path(virtualPath).c_str(), resolved)) {
+                mapdir_add_name(find, name, spec);
+            }
+        }
+    }
+    const wchar_t* children[WRG_MAX_TIERS];
+    const int childCount = wrg_tier_children_of(id, children, WRG_MAX_TIERS);
+    for (int index = 0; index < childCount; ++index) {
+        wchar_t virtualPath[MAX_PATH];
+        const int length = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", sub, children[index]);
+        if (!layered || (length >= 0 && length < MAX_PATH && wrg_layered_directory(mapdir_game_path(virtualPath).c_str()))) {
+            mapdir_add_name(find, children[index], spec);
+        }
+    }
+    if (layered) {
+        return;
+    }
     wchar_t searchPattern[MAX_PATH];
-    int written = _snwprintf(searchPattern, MAX_PATH, L"%ls\\*", tierDir);
+    const int written = _snwprintf(searchPattern, MAX_PATH, L"%ls\\*", tierDir);
     if (written < 0 || written >= MAX_PATH) {
         return;
     }
@@ -167,26 +256,32 @@ static void mapdir_collect_tier_packs(MapFind *find, const wchar_t *tierDir,
         if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             continue;
         }
-        if (!PathMatchSpecW(data.cFileName, spec)) {
-            continue;
+        wchar_t virtualPath[MAX_PATH], resolved[MAX_PATH];
+        const int length = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", sub, data.cFileName);
+        if (length >= 0 && length < MAX_PATH && wrg_tier_resolve_open(virtualPath, resolved)) {
+            mapdir_add_name(find, data.cFileName, spec);
         }
-        wp::copy_truncated(find->names[find->count], data.cFileName, MAX_PATH);
-        find->count++;
-    } while (find->count < WRG_MAX_INJECT && realFNFW(handle, &data));
+    } while (realFNFW(handle, &data));
     realFC(handle);
 }
 
+static int mapdir_layered_tier(const wchar_t* sub, int directories) {
+    wchar_t tierDir[MAX_PATH];
+    return directories && wrg_layered_active() && mapdir_tier_directory(sub, tierDir);
+}
+
 static void mapdir_collect_tiers(MapFind *find, const wchar_t *sub, const wchar_t *spec) {
-    find->count = 0;
+    find->names.clear();
     wp::copy_truncated(find->sub, sub, MAX_PATH);
+    mapdir_collect_composed(find, sub, spec);
     const wchar_t *parent = mapdir_parent_revision(sub);
-    const wchar_t *children[WRG_MAX_INJECT];
-    int childCount = wrg_tier_children_of(parent, children, WRG_MAX_INJECT);
+    const wchar_t *children[WRG_MAX_TIERS];
+    int childCount = wrg_tier_children_of(parent, children, WRG_MAX_TIERS);
 
     if (childCount == 0 && _wcsicmp(parent, L"PC") == 0) {
-        childCount = wrg_tier_all(children, WRG_MAX_INJECT);
+        childCount = wrg_tier_all(children, WRG_MAX_TIERS);
     }
-    for (int childIndex = 0; childIndex < childCount && find->count < WRG_MAX_INJECT; ++childIndex) {
+    for (int childIndex = 0; childIndex < childCount; ++childIndex) {
         if (!PathMatchSpecW(children[childIndex], spec)) {
             continue;
         }
@@ -199,17 +294,27 @@ static void mapdir_collect_tiers(MapFind *find, const wchar_t *sub, const wchar_
         if (realGFAW(gamePath) != INVALID_FILE_ATTRIBUTES) {
             continue;   // the game carries this revision; the real listing serves it
         }
-        wp::copy_truncated(find->names[find->count], children[childIndex], MAX_PATH);
-        find->count++;
+        if (wrg_layered_active()) {
+            wchar_t virtualPath[MAX_PATH];
+            const int length = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", sub, children[childIndex]);
+            if (length < 0 || length >= MAX_PATH || !wrg_layered_directory(mapdir_game_path(virtualPath).c_str())) {
+                continue;
+            }
+        }
+        mapdir_add_name(find, children[childIndex], spec);
     }
 }
 
 // Fill `find` with every mod-provided name under `sub` matching `spec`
 // that the real game directory does not carry.
 static void mapdir_collect(MapFind *find, const wchar_t *sub, const wchar_t *spec) {
-    find->count = 0;
+    find->names.clear();
     wp::copy_truncated(find->sub, sub, MAX_PATH);
-    for (int modIndex = 0; modIndex < g_nmods && find->count < WRG_MAX_INJECT; ++modIndex) {
+    mapdir_collect_composed(find, sub, spec);
+    if (wrg_layered_active()) {
+        return;
+    }
+    for (int modIndex = 0; modIndex < g_nmods; ++modIndex) {
         wchar_t modDir[MAX_PATH];
         _snwprintf(modDir, MAX_PATH, L"%ls\\%ls", g_modsroot, g_mods[modIndex]);
         wchar_t searchPattern[MAX_PATH];
@@ -237,46 +342,62 @@ static void mapdir_collect(MapFind *find, const wchar_t *sub, const wchar_t *spe
             if (realGFAW(gamePath) != INVALID_FILE_ATTRIBUTES) {
                 continue;   // the game carries it; the real listing serves it
             }
-            int duplicate = 0;
-            for (int nameIndex = 0; nameIndex < find->count; ++nameIndex) {
-                if (_wcsicmp(find->names[nameIndex], data.cFileName) == 0) {
-                    duplicate = 1;
-                    break;
-                }
-            }
-            if (duplicate) {
-                continue;
-            }
-            wp::copy_truncated(find->names[find->count], data.cFileName, MAX_PATH);
+            mapdir_add_name(find, data.cFileName, spec);
             wp::copy_truncated(find->dir, modDir, MAX_PATH);
-            find->count++;
-        } while (find->count < WRG_MAX_INJECT && realFNFW(handle, &data));
+        } while (realFNFW(handle, &data));
         realFC(handle);
     }
 }
 
 // Produce the injected entry at `find->next` into `out`. 0 when drained.
 static int mapdir_serve(MapFind *find, LPWIN32_FIND_DATAW out) {
-    while (find->next < find->count) {
-        const wchar_t *name = find->names[find->next++];
+    while (find->next < find->names.size()) {
+        const wchar_t *name = find->names[find->next++].c_str();
         wchar_t fullPath[MAX_PATH];
         int written;
-        if (find->directories == WRG_INJECT_TIER_DIR) {
-            const wchar_t *parent = mapdir_parent_revision(find->sub);
-            if (!wrg_tier_dir_of(parent, name, fullPath)) {
-                continue;
-            }
-            written = 0;
-        } else if (find->directories == WRG_INJECT_TIER_PACK) {
-            written = _snwprintf(fullPath, MAX_PATH, L"%ls\\%ls", find->dir, name);
-        } else {
-            written = _snwprintf(fullPath, MAX_PATH, L"%ls\\%ls\\%ls", find->dir, find->sub, name);
-        }
+        int directory = 0;
+        wchar_t virtualPath[MAX_PATH];
+        written = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", find->sub, name);
         if (written < 0 || written >= MAX_PATH) {
             continue;
         }
-        WIN32_FILE_ATTRIBUTE_DATA attributes;
-        if (!realGFAEW(fullPath, GetFileExInfoStandard, &attributes)) {
+        if (wrg_layered_resolve(mapdir_game_path(virtualPath).c_str(), fullPath)) {
+            written = 0;
+        } else if (wrg_layered_directory(mapdir_game_path(virtualPath).c_str())) {
+            directory = 1;
+            written = 0;
+        } else if (wrg_layered_active()) {
+            continue;
+        } else if (find->directories == WRG_INJECT_TIER_DIR) {
+            const wchar_t *parent = mapdir_parent_revision(find->sub);
+            if (!wrg_tier_dir_of(parent, name, fullPath)
+                && !(_wcsicmp(parent, L"PC") == 0 && wrg_tier_dir_by_id(name, fullPath))) {
+                continue;
+            }
+            directory = 1;
+            written = 0;
+        } else if (find->directories == WRG_INJECT_TIER_PACK) {
+            directory = wrg_tier_dir_of(mapdir_parent_revision(find->sub), name, fullPath);
+            written = 0;
+            if (!directory) {
+                wchar_t virtualPath[MAX_PATH];
+                written = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", find->sub, name);
+                if (written < 0 || written >= MAX_PATH || !wrg_tier_resolve_open(virtualPath, fullPath)) {
+                    continue;
+                }
+            }
+        } else if (wrg_redirect_resolve(virtualPath, fullPath)) {
+            written = 0;
+        } else {
+            written = _snwprintf(fullPath, MAX_PATH, L"%ls\\%ls\\%ls", find->dir, find->sub, name);
+        }
+        if (written < 0 || written >= MAX_PATH || (find->onlyDirectories && !directory)) {
+            continue;
+        }
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if (directory && wrg_layered_active()) {
+            attributes.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        } else if (!resolved_attributes(fullPath, &attributes)) {
             continue;
         }
         memset(out, 0, sizeof(*out));
@@ -294,53 +415,98 @@ static int mapdir_serve(MapFind *find, LPWIN32_FIND_DATAW out) {
 }
 
 static MapFind *mapfind_lookup(HANDLE handle) {
-    for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-        if (g_finds[slot] == (MapFind*)handle) {
-            return g_finds[slot];
-        }
-    }
-    return NULL;
+    const auto found = g_finds.find(handle);
+    return found == g_finds.end() ? nullptr : found->second.get();
 }
 
 static HANDLE mapfind_wrap(HANDLE real, const wchar_t *sub, const wchar_t *spec, int ansi,
-                           int directories) {
-    MapFind *find = (MapFind*)calloc(1, sizeof(MapFind));
-    if (!find) {
-        return real;
-    }
-    find->real = real;
-    find->realDrained = (real == INVALID_HANDLE_VALUE);
-    find->ansi = ansi;
-    find->directories = directories;
-    if (directories) {
-        wchar_t tierDir[MAX_PATH];
-        if (mapdir_tier_directory(sub, tierDir)) {
-            find->directories = WRG_INJECT_TIER_PACK;
-            mapdir_collect_tier_packs(find, tierDir, sub, spec);
-        } else {
-            find->directories = WRG_INJECT_TIER_DIR;
-            mapdir_collect_tiers(find, sub, spec);
-        }
-    } else {
-        mapdir_collect(find, sub, spec);
-    }
-    if (find->count == 0) {
+                           int directories, int onlyDirectories = 0) {
+    try {
+        auto find = std::make_unique<MapFind>();
+        find->real = real;
+        find->realDrained = (real == INVALID_HANDLE_VALUE);
+        find->ansi = ansi;
+        find->directories = directories;
+        find->onlyDirectories = onlyDirectories;
         if (directories) {
-            wrg_log(L"TIER-SCAN-EMPTY", sub, spec);
+            wchar_t tierDir[MAX_PATH];
+            if (mapdir_tier_directory(sub, tierDir)) {
+                find->directories = WRG_INJECT_TIER_PACK;
+                mapdir_collect_tier_packs(find.get(), tierDir, sub, spec);
+            } else {
+                find->directories = WRG_INJECT_TIER_DIR;
+                mapdir_collect_tiers(find.get(), sub, spec);
+            }
+        } else {
+            mapdir_collect(find.get(), sub, spec);
         }
-        free(find);
-        return real;   // nothing to inject: hand the real handle through
-    }
-    wrg_log(directories ? L"TIER-SCAN" : L"MAPDIR-SCAN", sub, spec);
-    wp::CritLock lock(g_lock);
-    for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-        if (!g_finds[slot]) {
-            g_finds[slot] = find;
-            return (HANDLE)find;
+        if (find->names.empty() && (!wrg_layered_active() || real == INVALID_HANDLE_VALUE)) {
+            if (directories) {
+                wrg_log(L"TIER-SCAN-EMPTY", sub, spec);
+            }
+            if (real == INVALID_HANDLE_VALUE) {
+                SetLastError(ERROR_FILE_NOT_FOUND);
+            }
+            return real;
         }
+        wrg_log(directories ? L"TIER-SCAN" : L"MAPDIR-SCAN", sub, spec);
+        wp::CritLock lock(g_lock);
+        const HANDLE handle = reinterpret_cast<HANDLE>(find.get());
+        g_finds.emplace(handle, std::move(find));
+        return handle;
+    } catch (...) {
+        if (!wrg_layered_active()) {
+            return real;
+        }
+        if (real != INVALID_HANDLE_VALUE) {
+            realFC(real);
+        }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return INVALID_HANDLE_VALUE;
     }
-    free(find);
-    return real;
+}
+
+static bool mapdir_find_attributes(MapFind* find, const wchar_t* name, WIN32_FILE_ATTRIBUTE_DATA* info) {
+    wchar_t virtualPath[MAX_PATH], resolved[MAX_PATH];
+    int written = _snwprintf(virtualPath, MAX_PATH, L"%ls\\%ls", find->sub, name);
+    if (written < 0 || written >= MAX_PATH) {
+        return false;
+    }
+    if (wrg_layered_resolve(mapdir_game_path(virtualPath).c_str(), resolved)) {
+        return resolved_attributes(resolved, info);
+    }
+    if (wrg_layered_directory(mapdir_game_path(virtualPath).c_str())) {
+        *info = {};
+        info->dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        return true;
+    }
+    return false;
+}
+
+static void mapdir_override_w(MapFind* find, WIN32_FIND_DATAW* data) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (mapdir_find_attributes(find, data->cFileName, &info)) {
+        data->dwFileAttributes = info.dwFileAttributes;
+        data->ftCreationTime = info.ftCreationTime;
+        data->ftLastAccessTime = info.ftLastAccessTime;
+        data->ftLastWriteTime = info.ftLastWriteTime;
+        data->nFileSizeHigh = info.nFileSizeHigh;
+        data->nFileSizeLow = info.nFileSizeLow;
+    }
+}
+
+static void mapdir_override_a(MapFind* find, WIN32_FIND_DATAA* data) {
+    wchar_t name[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (MultiByteToWideChar(CP_ACP, 0, data->cFileName, -1, name, MAX_PATH)
+        && mapdir_find_attributes(find, name, &info)) {
+        data->dwFileAttributes = info.dwFileAttributes;
+        data->ftCreationTime = info.ftCreationTime;
+        data->ftLastAccessTime = info.ftLastAccessTime;
+        data->ftLastWriteTime = info.ftLastWriteTime;
+        data->nFileSizeHigh = info.nFileSizeHigh;
+        data->nFileSizeLow = info.nFileSizeLow;
+    }
 }
 
 static HANDLE WINAPI myFFFW(LPCWSTR pattern, LPWIN32_FIND_DATAW data) {
@@ -349,23 +515,21 @@ static HANDLE WINAPI myFFFW(LPCWSTR pattern, LPWIN32_FIND_DATAW data) {
     if (!mapdir_pattern_split(pattern, sub, spec, &directories)) {
         return realFFFW(pattern, data);
     }
-    HANDLE real = realFFFW(pattern, data);
+    HANDLE real = mapdir_layered_tier(sub, directories) ? INVALID_HANDLE_VALUE : realFFFW(pattern, data);
     HANDLE wrapped = mapfind_wrap(real, sub, spec, 0, directories);
-    if (wrapped == real) {
-        return real;
+    if (wrapped == real || wrapped == INVALID_HANDLE_VALUE) {
+        return wrapped;
     }
     MapFind *find = (MapFind*)wrapped;
     if (find->realDrained && !mapdir_serve(find, data)) {
         // real empty and nothing injectable after all: unwind
         wp::CritLock lock(g_lock);
-        for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-            if (g_finds[slot] == find) {
-                g_finds[slot] = NULL;
-            }
-        }
-        free(find);
+        g_finds.erase(wrapped);
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
+    }
+    if (!find->realDrained) {
+        mapdir_override_w(find, data);
     }
     return wrapped;   // real's first entry already in `data` when not drained
 }
@@ -377,33 +541,34 @@ static HANDLE WINAPI myFFFEW(LPCWSTR pattern, FINDEX_INFO_LEVELS level, LPVOID d
     if (!mapdir_pattern_split(pattern, sub, spec, &directories) || level == FindExInfoMaxInfoLevel) {
         return realFFFEW(pattern, level, data, op, filter, flags);
     }
-    HANDLE real = realFFFEW(pattern, level, data, op, filter, flags);
-    HANDLE wrapped = mapfind_wrap(real, sub, spec, 0, directories);
-    if (wrapped == real) {
-        return real;
+    HANDLE real = mapdir_layered_tier(sub, directories) ? INVALID_HANDLE_VALUE
+        : realFFFEW(pattern, level, data, op, filter, flags);
+    HANDLE wrapped = mapfind_wrap(real, sub, spec, 0, directories, op == FindExSearchLimitToDirectories);
+    if (wrapped == real || wrapped == INVALID_HANDLE_VALUE) {
+        return wrapped;
     }
     MapFind *find = (MapFind*)wrapped;
     if (find->realDrained && !mapdir_serve(find, (LPWIN32_FIND_DATAW)data)) {
         wp::CritLock lock(g_lock);
-        for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-            if (g_finds[slot] == find) {
-                g_finds[slot] = NULL;
-            }
-        }
-        free(find);
+        g_finds.erase(wrapped);
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
+    }
+    if (!find->realDrained) {
+        mapdir_override_w(find, static_cast<WIN32_FIND_DATAW*>(data));
     }
     return wrapped;
 }
 
 static BOOL WINAPI myFNFW(HANDLE handle, LPWIN32_FIND_DATAW data) {
+    wp::CritLock lock(g_lock);
     MapFind *find = mapfind_lookup(handle);
     if (!find) {
         return realFNFW(handle, data);
     }
     if (!find->realDrained) {
         if (realFNFW(find->real, data)) {
+            mapdir_override_w(find, data);
             return TRUE;
         }
         find->realDrained = 1;
@@ -425,26 +590,24 @@ static HANDLE WINAPI myFFFA(LPCSTR pattern, LPWIN32_FIND_DATAA data) {
     if (!mapdir_pattern_split(widePattern, sub, spec, &directories)) {
         return realFFFA(pattern, data);
     }
-    HANDLE real = realFFFA(pattern, data);
+    HANDLE real = mapdir_layered_tier(sub, directories) ? INVALID_HANDLE_VALUE : realFFFA(pattern, data);
     HANDLE wrapped = mapfind_wrap(real, sub, spec, WRG_FIND_ANSI, directories);
-    if (wrapped == real) {
-        return real;
+    if (wrapped == real || wrapped == INVALID_HANDLE_VALUE) {
+        return wrapped;
     }
     MapFind *find = (MapFind*)wrapped;
     if (find->realDrained) {
         WIN32_FIND_DATAW wide;
         if (!mapdir_serve(find, &wide)) {
             wp::CritLock lock(g_lock);
-            for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-                if (g_finds[slot] == find) {
-                    g_finds[slot] = NULL;
-                }
-            }
-            free(find);
+            g_finds.erase(wrapped);
             SetLastError(ERROR_FILE_NOT_FOUND);
             return INVALID_HANDLE_VALUE;
         }
         find_data_narrow(&wide, data);
+    }
+    if (!find->realDrained) {
+        mapdir_override_a(find, data);
     }
     return wrapped;
 }
@@ -460,37 +623,38 @@ static HANDLE WINAPI myFFFEA(LPCSTR pattern, FINDEX_INFO_LEVELS level, LPVOID da
     if (!mapdir_pattern_split(widePattern, sub, spec, &directories) || level == FindExInfoMaxInfoLevel) {
         return realFFFEA(pattern, level, data, op, filter, flags);
     }
-    HANDLE real = realFFFEA(pattern, level, data, op, filter, flags);
-    HANDLE wrapped = mapfind_wrap(real, sub, spec, WRG_FIND_ANSI, directories);
-    if (wrapped == real) {
-        return real;
+    HANDLE real = mapdir_layered_tier(sub, directories) ? INVALID_HANDLE_VALUE
+        : realFFFEA(pattern, level, data, op, filter, flags);
+    HANDLE wrapped = mapfind_wrap(real, sub, spec, WRG_FIND_ANSI, directories, op == FindExSearchLimitToDirectories);
+    if (wrapped == real || wrapped == INVALID_HANDLE_VALUE) {
+        return wrapped;
     }
     MapFind *find = (MapFind*)wrapped;
     if (find->realDrained) {
         WIN32_FIND_DATAW wide;
         if (!mapdir_serve(find, &wide)) {
             wp::CritLock lock(g_lock);
-            for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-                if (g_finds[slot] == find) {
-                    g_finds[slot] = NULL;
-                }
-            }
-            free(find);
+            g_finds.erase(wrapped);
             SetLastError(ERROR_FILE_NOT_FOUND);
             return INVALID_HANDLE_VALUE;
         }
         find_data_narrow(&wide, (LPWIN32_FIND_DATAA)data);
     }
+    if (!find->realDrained) {
+        mapdir_override_a(find, static_cast<WIN32_FIND_DATAA*>(data));
+    }
     return wrapped;
 }
 
 static BOOL WINAPI myFNFA(HANDLE handle, LPWIN32_FIND_DATAA data) {
+    wp::CritLock lock(g_lock);
     MapFind *find = mapfind_lookup(handle);
     if (!find) {
         return realFNFA(handle, data);
     }
     if (!find->realDrained) {
         if (realFNFA(find->real, data)) {
+            mapdir_override_a(find, data);
             return TRUE;
         }
         find->realDrained = 1;
@@ -505,27 +669,38 @@ static BOOL WINAPI myFNFA(HANDLE handle, LPWIN32_FIND_DATAA data) {
 }
 
 static BOOL WINAPI myFC(HANDLE handle) {
-    MapFind *find = mapfind_lookup(handle);
-    if (!find) {
+    wp::CritLock lock(g_lock);
+    const auto found = g_finds.find(handle);
+    if (found == g_finds.end()) {
         return realFC(handle);
     }
-    {
-        wp::CritLock lock(g_lock);
-        for (int slot = 0; slot < WRG_MAX_MAPDIR_FINDS; ++slot) {
-            if (g_finds[slot] == find) {
-                g_finds[slot] = NULL;
-            }
-        }
+    auto find = std::move(found->second);
+    g_finds.erase(found);
+    return find->real == INVALID_HANDLE_VALUE ? TRUE : realFC(find->real);
+}
+
+static int mapdir_layered_attributes(const wchar_t* name, WIN32_FILE_ATTRIBUTE_DATA* info) {
+    if (!wrg_layered_active() || !name || !info || wcslen(name) >= MAX_PATH) {
+        return -1;
     }
-    BOOL result = TRUE;
-    if (find->real != INVALID_HANDLE_VALUE) {
-        result = realFC(find->real);
+    wchar_t resolved[MAX_PATH];
+    if (wrg_tier_resolve_open(name, resolved)) {
+        return resolved_attributes(resolved, info) ? 1 : 0;
     }
-    free(find);
-    return result;
+    if (wrg_layered_directory(name)) {
+        memset(info, 0, sizeof(*info));
+        info->dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        return 1;
+    }
+    return -1;
 }
 
 static DWORD WINAPI myGFAW(LPCWSTR name) {
+    WIN32_FILE_ATTRIBUTE_DATA composed{};
+    int served = mapdir_layered_attributes(name, &composed);
+    if (served >= 0) {
+        return served ? composed.dwFileAttributes : INVALID_FILE_ATTRIBUTES;
+    }
     DWORD attributes = realGFAW(name);
     if (attributes == INVALID_FILE_ATTRIBUTES && wrg_path_wants(name)) {
         wchar_t resolved[MAX_PATH];
@@ -542,6 +717,14 @@ static DWORD WINAPI myGFAW(LPCWSTR name) {
 }
 
 static DWORD WINAPI myGFAA(LPCSTR name) {
+    wchar_t converted[MAX_PATH];
+    if (name && MultiByteToWideChar(CP_ACP, 0, name, -1, converted, MAX_PATH)) {
+        WIN32_FILE_ATTRIBUTE_DATA composed{};
+        int served = mapdir_layered_attributes(converted, &composed);
+        if (served >= 0) {
+            return served ? composed.dwFileAttributes : INVALID_FILE_ATTRIBUTES;
+        }
+    }
     DWORD attributes = realGFAA(name);
     if (attributes == INVALID_FILE_ATTRIBUTES && name) {
         wchar_t wideName[MAX_PATH];
@@ -556,6 +739,14 @@ static DWORD WINAPI myGFAA(LPCSTR name) {
 }
 
 static BOOL WINAPI myGFAEA(LPCSTR name, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
+    wchar_t converted[MAX_PATH];
+    if (level == GetFileExInfoStandard && name
+        && MultiByteToWideChar(CP_ACP, 0, name, -1, converted, MAX_PATH)) {
+        int served = mapdir_layered_attributes(converted, static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info));
+        if (served >= 0) {
+            return served ? TRUE : FALSE;
+        }
+    }
     BOOL ok = realGFAEA(name, level, info);
     if (!ok && name) {
         wchar_t wideName[MAX_PATH];
@@ -570,6 +761,12 @@ static BOOL WINAPI myGFAEA(LPCSTR name, GET_FILEEX_INFO_LEVELS level, LPVOID inf
 }
 
 static BOOL WINAPI myGFAEW(LPCWSTR name, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
+    if (level == GetFileExInfoStandard) {
+        int served = mapdir_layered_attributes(name, static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info));
+        if (served >= 0) {
+            return served ? TRUE : FALSE;
+        }
+    }
     BOOL ok = realGFAEW(name, level, info);
     if (!ok && wrg_path_wants(name)) {
         wchar_t resolved[MAX_PATH];

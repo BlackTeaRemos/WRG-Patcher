@@ -14,7 +14,7 @@ public:
             GetProcAddress(module, "WrgExtensionDescribe"));
         WrgExtensionRelease description{};
         if (!describe || describe(sizeof(description), &description) != WRG_OK
-            || description.contractVersion != 1 || description.gameRevision != 131545
+            || description.contractVersion != 1
             || !std::memchr(description.version, '\0', sizeof(description.version))
             || !std::memchr(description.changes, '\0', sizeof(description.changes))
             || approvedVersion != description.version || description.changes[0] == '\0') {
