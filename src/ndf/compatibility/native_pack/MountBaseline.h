@@ -3,8 +3,10 @@
 namespace wrg::ndf {
 
 inline void MountPreparation::CaptureBaseline(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-                     wrg::mods::Delivery mode, unsigned int baseRevision) {
-    _effective = std::make_unique<EffectiveBaseline>(_gameDirectory, directory, mode, baseRevision);
+                     const wrg::mods::Manifest &manifest, unsigned int baseRevision) {
+    const auto mode = manifest.Mode();
+    _effective = std::make_unique<EffectiveBaseline>(
+        _gameDirectory, directory, mode, baseRevision, manifest.TierDirectories());
     __Fingerprint("effective-baseline");
     __Fingerprint(wrg::mods::MetadataFile::Utf8(name.c_str()));
     __Fingerprint(mode == wrg::mods::Delivery::Append ? "append" : "replace");

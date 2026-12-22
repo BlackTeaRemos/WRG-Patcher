@@ -124,7 +124,7 @@ public:
             if (!fields.insert(field).second) {
                 throw std::runtime_error("Duplicate dependency manifest field");
             }
-            if (selected.contains(field) || (field == "resources" && reader.ValueKind() != 'n')) {
+            if (selected.contains(field) || field == "tiers" || (field == "resources" && reader.ValueKind() != 'n')) {
                 projection[field] = Canonical(reader, 0);
             } else {
                 reader.SkipValue();

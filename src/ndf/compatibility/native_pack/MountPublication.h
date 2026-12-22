@@ -79,14 +79,19 @@ inline MountResult MountPreparation::__Build(const std::wstring &modsRoot, Docum
                        _effective ? _effective->Revision() : baseRevision);
     if (_effective) {
         for (const auto &pack : _baselinePacks) {
-            output.AddTierPack(_locations.front().name, pack.name, pack.path, pack.lease);
+            output.AddTierPack(std::filesystem::path(pack.path).parent_path().wstring(),
+                               pack.name, pack.path, pack.lease);
         }
     }
     for (const auto &location : _locations) {
         for (const auto &[family, input] : location.native) {
             if (family.find('/') == std::string::npos) {
-                output.AddTierPack(location.name, wrg::mods::MetadataFile::Wide(family), input->path,
-                                   input->archive);
+                const auto tier = std::filesystem::path(input->path).parent_path().wstring();
+                output.AddTierPack(tier, wrg::mods::MetadataFile::Wide(family), input->path, input->archive);
+                if (_splitLayers && family != "NDF_Win.dat" && _families.contains(family) &&
+                    _wcsicmp(tier.c_str(), _locations.back().tier.c_str()) == 0) {
+                    output.RequireCompositionTier();
+                }
             }
         }
     }
@@ -101,8 +106,11 @@ inline MountResult MountPreparation::__Build(const std::wstring &modsRoot, Docum
         } else if (standalone && !_effective && LockedPath::Exists(LayerPath::Child(_gameDirectory, family))) {
             throw std::runtime_error("New standalone NDF archive already exists in game data");
         }
-        for (auto overlay : native.at(family)) {
-            __Add(assets, overlay->archive);
+        // Keep split linked archives physically separate
+        if (!_splitLayers || main || standalone) {
+            for (auto overlay : native.at(family)) {
+                __Add(assets, overlay->archive);
+            }
         }
         ComposeResources(family, assets, storage);
         __Resolve(family, source, assets, documents, _baselineOwner);

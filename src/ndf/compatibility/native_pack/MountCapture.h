@@ -5,7 +5,7 @@
 namespace wrg::ndf {
 
 inline void MountPreparation::__Capture(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-               const std::wstring &tier, const wrg::mods::BaselineAdmission::Entry *admission) {
+               const std::vector<std::wstring> &tiers, const wrg::mods::BaselineAdmission::Entry *admission) {
     const auto manifestPath = LayerPath::Child(directory, "mod.json");
     const LockedPath metadata(manifestPath, false);
     metadata.RequireInside(root);
@@ -23,6 +23,7 @@ inline void MountPreparation::__Capture(const std::wstring &name, const std::wst
     if (!_owners.insert(manifest.modId).second) {
         throw std::runtime_error("Duplicate stable NDF mod identity: " + manifest.modId);
     }
+    const auto &tier = tiers.back();
     const auto tierName = std::filesystem::path(tier).filename().wstring();
     const auto tierUtf8 = wrg::mods::MetadataFile::Utf8(tierName.c_str());
     const auto ruleTarget = tierUtf8 + "/NDF_Win.dat";
@@ -55,13 +56,32 @@ inline void MountPreparation::__Capture(const std::wstring &name, const std::wst
     _baseline = baseline;
     __Fingerprint(baseline->digest);
     Location location{name, directory, tier, ruleTarget, {}};
+    std::map<std::string, std::size_t> positions;
+    for (const auto &path : tiers) {
+        const auto leaf = std::filesystem::path(path).filename().wstring();
+        const auto identifier = wrg::mods::MetadataFile::Utf8(leaf.c_str());
+        positions.emplace(identifier, positions.size());
+        __Fingerprint(identifier);
+    }
+    std::map<std::pair<std::size_t, std::string>, std::string> ordered;
     for (const auto &pack : manifest.packs) {
-        const auto family = LayerPath::InventoryFamily(pack, tierUtf8);
+        const auto prefix = pack.substr(0, pack.find('/'));
+        const auto found = positions.find(prefix);
+        const auto index = found == positions.end() ? tiers.size() : found->second;
+        const auto family = LayerPath::InventoryFamily(pack, found == positions.end() ? tierUtf8 : prefix);
+        if (family == "NDF_Win.dat" && prefix != tierUtf8) {
+            throw std::runtime_error("Flat resources require the final tier");
+        }
+        if (!ordered.emplace(std::make_pair(index, family), pack).second) {
+            throw std::runtime_error("Duplicate layered native archive in one revision");
+        }
+    }
+    for (const auto &[position, pack] : ordered) {
+        const auto &family = position.second;
         const auto &archive = __Archive(LayerPath::Child(directory, pack), root);
         archive.archive->RequireAssetOnly();
-        if (!location.native.emplace(family, &archive).second) {
-            throw std::runtime_error("Duplicate layered native archive family: " + family);
-        }
+        location.native.emplace(family, &archive);
+        __Fingerprint(pack);
         __Fingerprint("native-pack");
         __Fingerprint(family);
         __Fingerprint(archive.digest);

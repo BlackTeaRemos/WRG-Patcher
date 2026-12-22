@@ -67,14 +67,22 @@ public:
         _packs.push_back({std::move(name), std::move(path), std::move(file)});
     }
 
-    void AddTierPack(std::wstring mod, std::wstring name, std::wstring path, std::shared_ptr<const void> archive) {
+    void RequireCompositionTier() {
+        _compositionTier = true;
+    }
+
+    bool CompositionTier() const {
+        return _compositionTier;
+    }
+
+    void AddTierPack(std::wstring directory, std::wstring name, std::wstring path, std::shared_ptr<const void> archive) {
         __CheckPath(name, path);
         if (!archive || name.find(L'\\') != std::wstring::npos ||
             std::any_of(_native.begin(), _native.end(),
-                        [&](const auto &pack) { return __Equal(pack.mod, mod) && __Equal(pack.name, name); })) {
+                        [&](const auto &pack) { return __Equal(pack.directory, directory) && __Equal(pack.name, name); })) {
             throw std::runtime_error("Invalid or duplicate native tier mount");
         }
-        _native.push_back({std::move(mod), std::move(name), std::move(path), std::move(archive)});
+        _native.push_back({std::move(directory), std::move(name), std::move(path), std::move(archive)});
     }
 
     void AddRuntime(std::wstring mod, std::wstring name, std::wstring path, std::shared_ptr<const VirtualFile> file) {
@@ -143,7 +151,7 @@ public:
         return {};
     }
 
-    bool Resolve(const wchar_t *mod, const wchar_t *name, bool highest, wchar_t *out) const {
+    bool Resolve(const wchar_t *directory, const wchar_t *name, bool highest, wchar_t *out) const {
         if (!name || !out) {
             return false;
         }
@@ -153,9 +161,9 @@ public:
                 return true;
             }
         }
-        if (mod) {
+        if (directory) {
             for (const auto &pack : _native) {
-                if (_wcsicmp(mod, pack.mod.c_str()) == 0 && _wcsicmp(name, pack.name.c_str()) == 0) {
+                if (_wcsicmp(directory, pack.directory.c_str()) == 0 && _wcsicmp(name, pack.name.c_str()) == 0) {
                     wp::copy_truncated(out, pack.path.c_str(), MAX_PATH);
                     return true;
                 }
@@ -169,7 +177,7 @@ public:
         return false;
     }
 
-    int Names(const wchar_t *mod, bool highest, const wchar_t **out, int capacity) const {
+    int Names(const wchar_t *directory, bool highest, const wchar_t **out, int capacity) const {
         std::vector<const wchar_t *> names;
         auto append = [&](const std::wstring &name) {
             if (std::none_of(names.begin(), names.end(),
@@ -183,11 +191,11 @@ public:
             }
         }
         for (const auto &pack : _native) {
-            if (mod && _wcsicmp(mod, pack.mod.c_str()) == 0) {
+            if (directory && _wcsicmp(directory, pack.directory.c_str()) == 0) {
                 append(pack.name);
             }
         }
-        if (mod) {
+        if (directory) {
             for (const auto &family : _linkedRoster) {
                 append(family);
             }
@@ -315,7 +323,7 @@ private:
     };
 
     struct NativePack {
-        std::wstring mod;
+        std::wstring directory;
         std::wstring name;
         std::wstring path;
         std::shared_ptr<const void> lease;
@@ -364,6 +372,7 @@ private:
     std::vector<Pack> _packs;
     std::vector<Pack> _stockPacks;
     bool _stockRevision = false;
+    bool _compositionTier = false;
     std::vector<NativePack> _native;
     std::vector<RuntimeArtifact> _runtime;
     std::vector<std::wstring> _linkedRoster;

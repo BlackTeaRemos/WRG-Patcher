@@ -132,28 +132,49 @@ public:
 
     bool StockRevision() const { return _layered && _result.StockRevision(); }
 
+    int BaselineTierCount() const {
+        if (_result.BaselineTierDirectory().empty()) {
+            return 0;
+        }
+        const auto count = TierDirectories(_baselineIndex).size();
+        return count ? static_cast<int>(count) : 1;
+    }
+
     int TierCount() const {
         if (StockRevision()) {
             return 0;
         }
-        return LayerCount() + (_result.BaselineTierDirectory().empty() ? 0 : 1);
-    }
-
-    unsigned int BaselineRevision() const { return _result.BaselineRevision(); }
-
-    const wchar_t *TierDirectory(int index) const {
-        if (_layered && index == _baselineIndex) {
-            return _result.BaselineTierDirectory().c_str();
+        int count = BaselineTierCount();
+        for (const int index : _layers) {
+            count += static_cast<int>(TierDirectories(index).size());
         }
-        return _mods.at(static_cast<std::size_t>(index)).TierDirectory().c_str();
+        return count + static_cast<int>(_result.CompositionTier());
     }
 
-    bool Resolve(int index, const wchar_t *name, bool highest, wchar_t *out) const {
-        return _layered && _result.Resolve(_names.at(static_cast<std::size_t>(index)).c_str(), name, highest, out);
+    unsigned int BaselineRevision() const {
+        return _result.BaselineRevision();
     }
 
-    int Names(int index, bool highest, const wchar_t **out, int capacity) const {
-        return _layered ? _result.Names(_names.at(static_cast<std::size_t>(index)).c_str(), highest, out, capacity) : 0;
+    const std::vector<std::wstring> &TierDirectories(int index) const {
+        return _mods.at(static_cast<std::size_t>(index)).TierDirectories();
+    }
+
+    const std::wstring &BaselineDirectory() const {
+        return _result.BaselineTierDirectory();
+    }
+
+    bool CompositionTier() const {
+        return _result.CompositionTier();
+    }
+
+    bool Resolve(const wchar_t *directory, const wchar_t *name, bool highest, wchar_t *out) const {
+        const auto source = highest && CompositionTier() ? L"" : directory;
+        return _layered && _result.Resolve(source, name, highest, out);
+    }
+
+    int Names(const wchar_t *directory, bool highest, const wchar_t **out, int capacity) const {
+        const auto source = highest && CompositionTier() ? L"" : directory;
+        return _layered ? _result.Names(source, highest, out, capacity) : 0;
     }
 
     void RejectTierCollision(const wchar_t *parent, const wchar_t *id) const {

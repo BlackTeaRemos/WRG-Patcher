@@ -27,7 +27,7 @@ public:
         MountPreparation preparation(gameDirectory);
         preparation._stockRequested = baselineIndex < 0 && !layers.empty()
             && std::all_of(manifests.begin(), manifests.end(), [](const auto &manifest) {
-                return manifest.StockRevision();
+                return manifest.StockRevision() && manifest.TierDirectories().size() == 1;
             });
         if (std::any_of(manifests.begin(), manifests.end(),
                         [](const auto &manifest) { return manifest.Dependent(); })) {
@@ -52,10 +52,18 @@ public:
             const auto directory = LayerPath::Child(modsRoot, wrg::mods::MetadataFile::Utf8(name.c_str()));
             const LockedPath mod(directory, true);
             mod.RequireInside(root);
-            preparation.CaptureBaseline(name, directory, mod, manifests.at(baselineIndex).Mode(), baseRevision);
+            preparation.CaptureBaseline(name, directory, mod, manifests.at(baselineIndex), baseRevision);
         }
-        const auto baselineTiers = preparation._effective && !preparation._effective->TierDirectory().empty() ? 1u : 0u;
-        if (layers.empty() || layers.size() + baselineTiers > WRG_MAX_TIERS) {
+        std::size_t count = 0;
+        if (preparation._effective && !preparation._effective->TierDirectory().empty()) {
+            count = (std::max)(std::size_t{1}, manifests.at(baselineIndex).TierDirectories().size());
+        }
+        for (const int index : layers) {
+            const auto parts = manifests.at(index).TierDirectories().size();
+            preparation._splitLayers |= parts > 1;
+            count += parts;
+        }
+        if (layers.empty() || count > WRG_MAX_TIERS) {
             throw std::runtime_error("Invalid effective baseline and layered tier count");
         }
         for (const int index : layers) {
@@ -63,8 +71,8 @@ public:
             const std::wstring modDirectory = LayerPath::Child(modsRoot, wrg::mods::MetadataFile::Utf8(name.c_str()));
             const LockedPath mod(modDirectory, true);
             mod.RequireInside(root);
-            const auto &tier = manifests[index].TierDirectory();
-            preparation.__Capture(name, modDirectory, mod, tier,
+            const auto &tiers = manifests[index].TierDirectories();
+            preparation.__Capture(name, modDirectory, mod, tiers,
                                   preparation._admission ? &preparation._admission->At(index) : nullptr);
         }
         return preparation.__Build(modsRoot, documents, baseRevision);
@@ -122,7 +130,7 @@ private:
         std::wstring directory;
         std::wstring tier;
         std::string ruleTarget;
-        std::map<std::string, const Input *> native;
+        std::multimap<std::string, const Input *> native;
         std::map<std::string, std::map<std::string, ResourceInput>> resources;
     };
 
@@ -225,7 +233,7 @@ private:
     }
 
     void CaptureBaseline(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-                         wrg::mods::Delivery mode, unsigned int baseRevision);
+                         const wrg::mods::Manifest &manifest, unsigned int baseRevision);
     void CaptureRules(const Location &location, const LockedPath &root);
 
     const Input *EffectiveDocument(const std::string &family, const std::string &key, const Input *pristine) {
@@ -251,7 +259,7 @@ private:
     }
 
     void __Capture(const std::wstring &name, const std::wstring &directory, const LockedPath &root,
-                   const std::wstring &tier, const wrg::mods::BaselineAdmission::Entry *admission = nullptr);
+                   const std::vector<std::wstring> &tiers, const wrg::mods::BaselineAdmission::Entry *admission = nullptr);
 
     static void __Add(Assets &assets, const std::shared_ptr<const ArchiveReader> &archive) {
         for (const auto &[key, entry] : archive->Entries()) {
@@ -264,8 +272,9 @@ private:
     std::vector<const Input *> __Native(const std::string &family) const {
         std::vector<const Input *> result;
         for (const auto &location : _locations) {
-            if (auto found = location.native.find(family); found != location.native.end()) {
-                result.push_back(found->second);
+            const auto [first, last] = location.native.equal_range(family);
+            for (auto current = first; current != last; ++current) {
+                result.push_back(current->second);
             }
         }
         return result;
@@ -359,6 +368,7 @@ private:
     void ComposeResources(const std::string &family, Assets &assets, VirtualDocumentStorage &storage);
     void BuildOpaqueResources(const std::wstring &directory, MountResult &output);
 
+    bool _splitLayers = false;
     bool _stockRequested = false;
     std::vector<std::shared_ptr<const void>> _leases;
     std::unique_ptr<EffectiveBaseline> _stockOnly;

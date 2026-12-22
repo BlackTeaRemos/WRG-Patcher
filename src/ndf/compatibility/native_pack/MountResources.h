@@ -13,9 +13,11 @@ inline void MountPreparation::CaptureResources(const LayerManifest &manifest, Lo
             (_families.contains(resource.family) && _families.at(resource.family).routes.contains(key))) {
             throw std::runtime_error("Resource file collides with a semantic NDF document");
         }
-        if (const auto native = location.native.find(resource.family);
-            native != location.native.end() && native->second->archive->Entries().contains(key)) {
-            throw std::runtime_error("Resource file duplicates a full native member in the same mod");
+        const auto [first, last] = location.native.equal_range(resource.family);
+        for (auto native = first; native != last; ++native) {
+            if (native->second->archive->Entries().contains(key)) {
+                throw std::runtime_error("Resource file duplicates a full native member in the same mod");
+            }
         }
         const auto path = LayerPath::Child(location.directory, resource.file);
         auto file = std::make_shared<ArchiveFile>(path);
@@ -108,7 +110,8 @@ inline std::vector<std::uint8_t> MountPreparation::ResolveResource(const std::st
                std::equal(bytes.begin() + 8, bytes.begin() + 12, "CNDF");
     };
     for (const auto &location : _locations) {
-        if (const auto native = location.native.find(family); native != location.native.end()) {
+        const auto [first, last] = location.native.equal_range(family);
+        for (auto native = first; native != last; ++native) {
             if (const auto entry = native->second->archive->Entries().find(key);
                 entry != native->second->archive->Entries().end()) {
                 current = native->second->archive->Read(entry->second);

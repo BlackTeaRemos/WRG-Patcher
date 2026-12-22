@@ -9,7 +9,6 @@ typedef struct {
     wchar_t parent[32];    // revision this tier layers over
     wchar_t id[32];        // this tier's revision directory name
     wchar_t dir[MAX_PATH]; // mods\<mod>\<id>
-    int modIndex;
 } Tier;
 
 static Tier g_tier[WRG_MAX_TIERS];
@@ -100,88 +99,7 @@ unsigned int wrg_mods_pin_revision(void) {
     return 0;
 }
 
-void wrg_tier_resolve_all(unsigned int baseRevision) noexcept(false) {
-    wp::CritLock lock(g_lock);
-    g_ntier = 0;
-    unsigned int parent = baseRevision;
-    auto &runtime = wrg::ndf::Runtime::Instance();
-    const bool layered = runtime.Active();
-    if (runtime.StockRevision()) {
-        if (!baseRevision || runtime.BaselineIndex() >= 0 || runtime.BaselineRevision() != baseRevision) {
-            throw std::runtime_error("Stock-compatible layers require the exact pristine baseline");
-        }
-        wrg_log(L"TIER-STOCK", g_modsroot, L"simulation-equivalent layers use admitted stock archive routes");
-        return;
-    }
-    const bool appendTier = layered && runtime.BaselineIndex() >= 0 &&
-                            runtime.Mode(runtime.BaselineIndex()) == wrg::mods::Delivery::Append &&
-                            *runtime.TierDirectory(runtime.BaselineIndex());
-    const int tierCount = layered ? runtime.TierCount() : g_nmods;
-    if (layered && (!baseRevision || runtime.LayerCount() <= 0 || tierCount > WRG_MAX_TIERS ||
-                    tierCount != runtime.LayerCount() + (appendTier ? 1 : 0))) {
-        throw std::runtime_error("Invalid layered tier count or base revision");
-    }
-    if (layered && baseRevision > (std::numeric_limits<unsigned int>::max)() - static_cast<unsigned int>(tierCount)) {
-        throw std::runtime_error("Layered mod revision range overflows");
-    }
-    if (layered && runtime.BaselineRevision() != baseRevision + (appendTier ? 1u : 0u)) {
-        throw std::runtime_error("Effective baseline revision differs from its admitted tier chain");
-    }
-    for (int position = 0; position < tierCount && g_ntier < WRG_MAX_TIERS; ++position) {
-        int modIndex = position;
-        if (layered) {
-            modIndex = appendTier && position == 0
-                           ? runtime.BaselineIndex()
-                           : runtime.LayerIndices().at(static_cast<std::size_t>(position - (appendTier ? 1 : 0)));
-        }
-        wchar_t modDir[MAX_PATH];
-        int written = _snwprintf(modDir, MAX_PATH, L"%ls\\%ls", g_modsroot, g_mods[modIndex]);
-        if (written < 0 || written >= MAX_PATH) {
-            if (layered) {
-                throw std::runtime_error("Layered tier directory exceeds the native path limit");
-            }
-            continue;
-        }
-        if (!layered && runtime.Mode(modIndex) != wrg::mods::Delivery::Append) {
-            continue; // ships in place; not every mod owns a revision
-        }
-        wrg_log(L"TIER-OWNER", g_mods[modIndex], NULL);
-        Tier *tier = &g_tier[g_ntier];
-        if (layered) {
-            const auto *path = runtime.TierDirectory(modIndex);
-            if (!path || !*path || wcslen(path) >= MAX_PATH) {
-                throw std::runtime_error("Layered native tier path exceeds the native path limit");
-            }
-            wp::copy_truncated(tier->dir, path, MAX_PATH);
-        } else if (!tier_dir_of_mod(modDir, tier->dir)) {
-            wrg_log(L"TIER-NO-PACKS", g_mods[modIndex], NULL);
-            continue;
-        }
-        tier->modIndex = modIndex;
-        wp::copy_truncated(tier->modName, g_mods[modIndex], 128);
-        _snwprintf(tier->parent, 32, L"%u", parent);
-        _snwprintf(tier->id, 32, L"%u", parent + 1);
-        if (layered) {
-            wrg::ndf::Runtime::Instance().RejectTierCollision(tier->parent, tier->id);
-            const std::wstring root = std::wstring(g_gamedir) + L"\\Data\\WarGame\\PC\\";
-            const std::wstring flat = root + tier->id;
-            const std::wstring linked = root + tier->parent + L"\\" + tier->id;
-            if (GetFileAttributesW(flat.c_str()) != INVALID_FILE_ATTRIBUTES ||
-                GetFileAttributesW(linked.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                throw std::runtime_error("Synthetic layered revision collides with stock game content");
-            }
-        }
-        g_ntier++;
-        wchar_t detail[128];
-        _snwprintf(detail, 128, L"%ls over %ls -> %ls", g_mods[modIndex], tier->parent, tier->id);
-        wrg_log(L"TIER-ADD", tier->dir, detail);
-        parent = parent + 1;
-    }
-    if (layered && (g_ntier != tierCount ||
-                    parent != runtime.BaselineRevision() + static_cast<unsigned int>(runtime.LayerCount()))) {
-        throw std::runtime_error("Not all admitted baseline and layer tiers received their revisions");
-    }
-}
+#include "append/TierResolution.h"
 
 int wrg_tier_count(void) {
     wp::CritLock lock(g_lock);
@@ -314,7 +232,7 @@ int wrg_layered_resolve(const wchar_t *name, wchar_t *out) {
     if (main == linked) {
         return 0;
     }
-    return runtime.Resolve(g_tier[index].modIndex, leaf.c_str(), index == g_ntier - 1, out);
+    return runtime.Resolve(g_tier[index].dir, leaf.c_str(), index == g_ntier - 1, out);
 }
 
 int wrg_virtual_file_attributes(const wchar_t *path, WIN32_FILE_ATTRIBUTE_DATA *info) {
@@ -377,7 +295,7 @@ int wrg_layered_pack_names(const wchar_t *id, const wchar_t **out, int capacity)
     wp::CritLock lock(g_lock);
     for (int index = 0; index < g_ntier; ++index) {
         if (_wcsicmp(g_tier[index].id, id) == 0) {
-            return wrg::ndf::Runtime::Instance().Names(g_tier[index].modIndex, index == g_ntier - 1, out, capacity);
+            return wrg::ndf::Runtime::Instance().Names(g_tier[index].dir, index == g_ntier - 1, out, capacity);
         }
     }
     return 0;

@@ -92,10 +92,12 @@ void wrg_revision_read_base(void) noexcept(false) {
 void wrg_revision_init(void) noexcept(false) {
     const auto &runtime = wrg::ndf::Runtime::Instance();
     const bool layered = runtime.Active();
+    const int tierCount = wrg_tier_count();
+    const bool requireChain = layered || tierCount > 1;
     char *field = find_revision_field();
     if (!field) {
-        if (layered) {
-            throw std::runtime_error("Layered revision stamp is no longer available");
+        if (requireChain) {
+            throw std::runtime_error("Native revision stamp is no longer available");
         }
         return; // already reported by wrg_revision_read_base
     }
@@ -112,42 +114,44 @@ void wrg_revision_init(void) noexcept(false) {
     }
 
     const unsigned int pinned = layered ? 0 : wrg_mods_pin_revision();
-    const int tierCount = wrg_tier_count();
+    if (!layered && tierCount > 1 &&
+        (!g_baseRevision || stamped_revision(field) != g_baseRevision ||
+         (pinned && pinned != g_baseRevision + static_cast<unsigned int>(tierCount)))) {
+        throw std::runtime_error("Split append chain requires its complete revision range");
+    }
     if (layered &&
         (!g_baseRevision || tierCount != runtime.TierCount() || runtime.LayerCount() <= 0 || tierCount <= 0 ||
          tierCount > WRG_MAX_TIERS || stamped_revision(field) != g_baseRevision ||
          g_baseRevision > (std::numeric_limits<unsigned int>::max)() - static_cast<unsigned int>(tierCount) ||
-         runtime.BaselineRevision() != g_baseRevision + static_cast<unsigned int>(tierCount - runtime.LayerCount()))) {
+         runtime.BaselineRevision() != g_baseRevision + static_cast<unsigned int>(runtime.BaselineTierCount()))) {
         throw std::runtime_error("Incomplete or invalid layered revision chain");
     }
     if (pinned == 0 && tierCount <= 0) {
         return;
     }
 
-    const unsigned int top = layered ? runtime.BaselineRevision() + static_cast<unsigned int>(runtime.LayerCount())
-                             : pinned != 0 ? pinned
-                                           : g_baseRevision + static_cast<unsigned int>(tierCount);
+    const unsigned int top = pinned ? pinned : g_baseRevision + static_cast<unsigned int>(tierCount);
     char replacement[SVN_DIGITS + 1];
     _snprintf(replacement, sizeof(replacement), "%010u", top);
     if (strlen(replacement) != SVN_DIGITS) {
         wrg_log(L"REVISION-TOO-WIDE", g_modsroot, NULL);
-        if (layered) {
-            throw std::runtime_error("Layered revision cannot be represented");
+        if (requireChain) {
+            throw std::runtime_error("Native revision cannot be represented");
         }
         return;
     }
     DWORD oldProtect = 0;
     if (!VirtualProtect(field, SVN_DIGITS, PAGE_READWRITE, &oldProtect)) {
         wrg_log(L"REVISION-FAIL", g_modsroot, L"VirtualProtect denied");
-        if (layered) {
-            throw std::runtime_error("Layered revision publication was denied");
+        if (requireChain) {
+            throw std::runtime_error("Native revision publication was denied");
         }
         return;
     }
     memcpy(field, replacement, SVN_DIGITS);
     const BOOL restored = VirtualProtect(field, SVN_DIGITS, oldProtect, &oldProtect);
-    if (layered && (!restored || memcmp(field, replacement, SVN_DIGITS) != 0)) {
-        throw std::runtime_error("Layered revision publication could not be verified");
+    if (requireChain && (!restored || memcmp(field, replacement, SVN_DIGITS) != 0)) {
+        throw std::runtime_error("Native revision publication could not be verified");
     }
     g_revisionPatched = 1;
     g_revision = top;

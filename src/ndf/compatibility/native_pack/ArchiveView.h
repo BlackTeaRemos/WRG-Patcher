@@ -69,6 +69,8 @@ public:
         std::vector<DictionaryBuilder::Member> placements;
         placements.reserve(entries.size());
         view->_segments.reserve(entries.size());
+        using Extent = std::pair<std::uint32_t, std::uint32_t>;
+        std::map<const ArchiveReader *, std::map<Extent, std::uint32_t>> aliases;
         std::uint64_t cursor = 0;
         for (const auto &[key, asset] : entries) {
             if (asset.name.empty() || asset.name.size() > 1024 ||
@@ -96,6 +98,13 @@ public:
                 segment.entry = asset.entry;
                 segment.length = asset.entry->size;
                 checksum = asset.entry->checksum;
+                // Reuse only admitted source extents
+                const Extent extent{asset.entry->offset, asset.entry->size};
+                const auto [found, inserted] = aliases[asset.archive.get()].emplace(extent, segment.offset);
+                if (!inserted) {
+                    placements.push_back({asset.name, found->second, segment.length, checksum});
+                    continue;
+                }
             }
             placements.push_back({asset.name, segment.offset, segment.length, checksum});
             if (segment.length) {

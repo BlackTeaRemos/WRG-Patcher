@@ -21,7 +21,7 @@ public:
     };
 
     EffectiveBaseline(const std::wstring &gameDirectory, const std::wstring &modDirectory, wrg::mods::Delivery mode,
-                      unsigned int baseRevision)
+                      unsigned int baseRevision, const std::vector<std::wstring> &tiers = {})
         : _gameDirectory(gameDirectory), _root(modDirectory), _baseRevision(baseRevision), _revision(baseRevision) {
         if (!baseRevision || mode == wrg::mods::Delivery::Layered) {
             throw std::runtime_error("Invalid effective baseline revision or delivery");
@@ -50,12 +50,13 @@ public:
             }
         }
         if (mode == wrg::mods::Delivery::Append) {
-            CaptureTier();
+            __CaptureTiers(tiers);
             if (!_tierDirectory.empty()) {
-                if (baseRevision == (std::numeric_limits<unsigned int>::max)()) {
+                const auto count = static_cast<unsigned int>((std::max)(tiers.size(), std::size_t{1}));
+                if (baseRevision > (std::numeric_limits<unsigned int>::max)() - count) {
                     throw std::runtime_error("Append baseline revision overflows");
                 }
-                ++_revision;
+                _revision += count;
             }
         }
         for (const auto &[target, path] : _resolved) {
@@ -345,7 +346,7 @@ private:
         _routes.push_back({target, path});
     }
 
-    void CaptureTier() {
+    void __CaptureTiers(const std::vector<std::wstring> &tiers) {
         std::wstring tier;
         for (const auto &[relative, path] : _files) {
             const auto slash = relative.find(L'\\');
@@ -359,106 +360,38 @@ private:
             tier = relative.substr(0, slash);
         }
         if (tier.empty()) {
+            if (!tiers.empty()) {
+                throw std::runtime_error("Append revision chain has no complete NDF");
+            }
             return;
         }
         _tierDirectory = _root + L"\\" + tier;
+        if (tiers.empty()) {
+            __CaptureDirectory(tier);
+            return;
+        }
+        if (!Equal(tiers.back(), _tierDirectory)) {
+            throw std::runtime_error("Append revision chain has a different terminal tier");
+        }
+        for (const auto &directory : tiers) {
+            __CaptureDirectory(std::filesystem::path(directory).filename().wstring());
+        }
+    }
+
+    void __CaptureDirectory(const std::wstring &tier) {
+        const auto before = _tierPacks.size();
         for (const auto &[relative, path] : _files) {
             if (Under(relative, tier) && relative.find(L'\\', tier.size() + 1) == std::wstring::npos) {
                 _tierPacks.push_back({relative.substr(tier.size() + 1), path});
             }
         }
+        if (before == _tierPacks.size()) {
+            throw std::runtime_error("Append revision contains no native packs");
+        }
     }
 
-    static std::string Trim(std::string value) {
-        const auto begin = value.find_first_not_of(" \t\r\n");
-        if (begin == std::string::npos) {
-            return {};
-        }
-        const auto end = value.find_last_not_of(" \t\r\n");
-        value = value.substr(begin, end - begin + 1);
-        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
-            value = value.substr(1, value.size() - 2);
-        }
-        return value;
-    }
-
-    void RejectLegacy(const LockedPath &root) const {
-        const auto overlayDirectory = _root + L"\\overlays";
-        if (LockedPath::Exists(overlayDirectory)) {
-            const LockedPath directory(overlayDirectory, true);
-            directory.RequireInside(root);
-            for (const auto &entry : std::filesystem::directory_iterator(overlayDirectory)) {
-                if (!Equal(entry.path().extension().wstring(), L".ovl")) {
-                    continue;
-                }
-                const ArchiveFile file(entry.path().wstring());
-                file.RequireInside(directory);
-                if (file.Length() >= 4 && composition::ByteReader(file.Read(0, 4)).Word() != 0) {
-                    throw std::runtime_error("Layered baseline cannot include legacy byte overlays");
-                }
-            }
-        }
-        const auto manifestPath = _root + L"\\patcher.toml";
-        if (!LockedPath::Exists(manifestPath)) {
-            return;
-        }
-        const ArchiveFile file(manifestPath);
-        file.RequireInside(root);
-        if (file.Length() > 1024 * 1024) {
-            throw std::runtime_error("Baseline patcher manifest exceeds the input limit");
-        }
-        const auto bytes = file.Read(0, file.Length());
-        std::istringstream lines(std::string(bytes.begin(), bytes.end()));
-        std::string required;
-        std::string block;
-        std::string tail;
-        std::string source;
-        bool position = false;
-        bool gateChecked = false;
-        bool gate = true;
-        auto check = [&]() {
-            if (gate && !tail.empty() && !source.empty() && (block == "redirect" || (block == "overlay" && position))) {
-                throw std::runtime_error("Layered baseline cannot include legacy patcher redirects or byte overlays");
-            }
-        };
-        std::string line;
-        while (std::getline(lines, line)) {
-            line = Trim(std::move(line));
-            if (line.empty() || line.front() == '#') {
-                continue;
-            }
-            if (line.front() == '[') {
-                if (!gateChecked) {
-                    gateChecked = true;
-                    gate = wrg_version_matches(required.c_str()) != 0;
-                }
-                check();
-                block = line.starts_with("[[redirect]]")  ? "redirect"
-                        : line.starts_with("[[overlay]]") ? "overlay"
-                                                          : "";
-                tail.clear();
-                source.clear();
-                position = false;
-                continue;
-            }
-            const auto separator = line.find('=');
-            if (separator == std::string::npos) {
-                continue;
-            }
-            const auto key = Trim(line.substr(0, separator));
-            const auto value = Trim(line.substr(separator + 1));
-            if (!gateChecked && block.empty() && key == "requires_version") {
-                required = value;
-            } else if (key == "tail") {
-                tail = value;
-            } else if (key == "file") {
-                source = value;
-            } else if (key == "offset" || (key == "inner" && !value.empty())) {
-                position = true;
-            }
-        }
-        check();
-    }
+    static std::string Trim(std::string value);
+    void RejectLegacy(const LockedPath &root) const;
 
     std::wstring _gameDirectory;
     std::wstring _root;
@@ -476,3 +409,5 @@ private:
 };
 
 }
+
+#include "BaselineRules.h"
