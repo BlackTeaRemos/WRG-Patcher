@@ -15,13 +15,6 @@ cl /nologo /O2 /LD /MT /EHsc /std:c++latest /D_CRT_SECURE_NO_WARNINGS /DWRG_RELE
    /Fe:version.dll /link /DEF:src\version.def /OUT:version.dll
 if errorlevel 1 ( echo PATCHER BUILD FAILED & popd & exit /b 1 )
 
-if defined SDK (
-    if not exist "%SDK%" ( echo SDK destination does not exist & popd & exit /b 1 )
-    if not exist "%SDK%\assets\windows" mkdir "%SDK%\assets\windows"
-    copy /Y "version.dll" "%SDK%\assets\windows\version.dll" >nul
-    if errorlevel 1 ( echo SDK loader staging failed & popd & exit /b 1 )
-)
-
 del *.obj 2>nul
 popd
 exit /b 0
