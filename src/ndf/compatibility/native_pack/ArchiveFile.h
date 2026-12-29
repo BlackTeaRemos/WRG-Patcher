@@ -29,14 +29,7 @@ public:
     std::uint32_t Length() const { return _length; }
 
     void RequireInside(const LockedPath &directory) const {
-        const auto parent = directory.FinalPath() + L"\\";
-        wchar_t path[MAX_PATH + 64]{};
-        const DWORD length =
-            GetFinalPathNameByHandleW(_file.get(), path, MAX_PATH + 64, FILE_NAME_NORMALIZED | VOLUME_NAME_GUID);
-        if (!length || length >= MAX_PATH + 64 || length <= parent.size() ||
-            _wcsnicmp(path, parent.c_str(), parent.size()) != 0) {
-            throw std::runtime_error("Native archive escapes its declared directory");
-        }
+        directory.RequireContains(_file.get(), "Native archive escapes its declared directory");
     }
 
     void ReadInto(std::uint32_t offset, std::span<std::uint8_t> output) const {
