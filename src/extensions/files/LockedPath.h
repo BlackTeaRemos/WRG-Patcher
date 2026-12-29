@@ -1,51 +1,51 @@
 #pragma once
+#include "../../wp_util.h"
 #include <windows.h>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 class LockedPath {
 public:
-    LockedPath(const std::wstring& path, bool directory) {
-        _handle = CreateFileW(path.c_str(), GENERIC_READ,
+    LockedPath(const std::wstring& path, bool directory)
+        : _handle(CreateFileW(path.c_str(), GENERIC_READ,
             directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : FILE_SHARE_READ,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
-                | (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_FLAG_SEQUENTIAL_SCAN), nullptr);
-        if (_handle == INVALID_HANDLE_VALUE) {
-            throw std::runtime_error("Cannot lock an extension path for verification");
+                | (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_FLAG_SEQUENTIAL_SCAN), nullptr)) {
+        if (!_handle) {
+            __Fail(path, "Cannot open path for verification", GetLastError());
         }
-        BY_HANDLE_FILE_INFORMATION information{};
-        if (!GetFileInformationByHandle(_handle, &information)
-            || (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-            || ((information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) {
-            CloseHandle(_handle);
-            _handle = INVALID_HANDLE_VALUE;
-            throw std::runtime_error("Extension paths must be regular files and directories, not reparse points");
+        if (!GetFileInformationByHandle(_handle.get(), &_information)) {
+            __Fail(path, "Cannot query path information", GetLastError());
         }
-        _information = information;
-    }
-    ~LockedPath() {
-        if (_handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(_handle);
+        const DWORD attributes = _information.dwFileAttributes;
+        if (((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) {
+            __Fail(path, directory ? "Expected directory" : "Expected regular file", ERROR_SUCCESS, attributes);
         }
-    }
-    LockedPath(const LockedPath&) = delete;
-    LockedPath& operator=(const LockedPath&) = delete;
-    LockedPath(LockedPath&& other) noexcept
-        : _handle(std::exchange(other._handle, INVALID_HANDLE_VALUE)), _information(other._information) {
+        if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            if (!directory || !__IsWine()) {
+                __Fail(path, "Reparse point refused", ERROR_SUCCESS, attributes);
+            }
+            __VerifyWineMount(path);
+        }
     }
 
+    LockedPath(const LockedPath&) = delete;
+    LockedPath& operator=(const LockedPath&) = delete;
+    LockedPath(LockedPath&&) noexcept = default;
+
     std::wstring FinalPath() const {
-        return __ResolvePath(_handle, false);
+        return __ResolvePath(_handle.get(), false);
     }
     std::wstring LoaderPath() const {
-        return __ResolvePath(_handle, true);
+        return __ResolvePath(_handle.get(), true);
     }
     void RequireInside(const LockedPath& directory) const {
-        directory.RequireContains(_handle, "Extension path escapes its enabled mod");
+        directory.RequireContains(_handle.get(), "Extension path escapes its enabled mod");
     }
     void RequireContains(HANDLE candidate, const char* failure) const {
         std::wstring parent = FinalPath();
@@ -67,9 +67,9 @@ public:
     std::vector<std::uint8_t> Read(std::size_t maximum) const {
         LARGE_INTEGER size{};
         LARGE_INTEGER start{};
-        if (!GetFileSizeEx(_handle, &size) || size.QuadPart <= 0
+        if (!GetFileSizeEx(_handle.get(), &size) || size.QuadPart <= 0
             || static_cast<std::uint64_t>(size.QuadPart) > maximum
-            || !SetFilePointerEx(_handle, start, nullptr, FILE_BEGIN)) {
+            || !SetFilePointerEx(_handle.get(), start, nullptr, FILE_BEGIN)) {
             throw std::runtime_error("Extension file has an invalid size");
         }
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size.QuadPart));
@@ -77,7 +77,7 @@ public:
         while (position < bytes.size()) {
             const DWORD requested = static_cast<DWORD>(bytes.size() - position);
             DWORD received = 0;
-            if (!ReadFile(_handle, bytes.data() + position, requested, &received, nullptr) || !received) {
+            if (!ReadFile(_handle.get(), bytes.data() + position, requested, &received, nullptr) || !received) {
                 throw std::runtime_error("Cannot read the locked extension file");
             }
             position += received;
@@ -85,9 +85,7 @@ public:
         return bytes;
     }
     bool SameFile(const LockedPath& other) const {
-        return _information.dwVolumeSerialNumber == other._information.dwVolumeSerialNumber
-            && _information.nFileIndexHigh == other._information.nFileIndexHigh
-            && _information.nFileIndexLow == other._information.nFileIndexLow;
+        return __SameIdentity(other._information);
     }
     static bool Exists(const std::wstring& path) {
         if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -97,15 +95,84 @@ public:
         if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
             return false;
         }
-        throw std::runtime_error("Cannot determine whether an extension file exists");
+        __Fail(path, "Cannot determine whether an extension file exists", error);
     }
 
 private:
+    [[noreturn]] static void __Fail(const std::wstring& path, std::string_view reason, DWORD error,
+        DWORD attributes = INVALID_FILE_ATTRIBUTES) {
+        std::string message(reason);
+        if (error != ERROR_SUCCESS) {
+            message += " (Win32 error " + std::to_string(error) + ")";
+        }
+        if (attributes != INVALID_FILE_ATTRIBUTES) {
+            message += " (attributes " + std::to_string(attributes) + ")";
+        }
+        const std::wstring display = path.size() > 768
+            ? path.substr(0, 256) + L"..." + path.substr(path.size() - 509) : path;
+        char utf8[3072]{};
+        const int length = WideCharToMultiByte(CP_UTF8, 0, display.c_str(), -1,
+            utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
+        if (length > 1) {
+            message += " | ";
+            message += utf8;
+        }
+        throw std::runtime_error(message);
+    }
+
+    static bool __IsWine() noexcept {
+        static const HMODULE library = GetModuleHandleW(L"ntdll.dll");
+        static const bool wine = library && GetProcAddress(library, "wine_get_version") != nullptr;
+        return wine;
+    }
+
+    void __VerifyWineMount(const std::wstring& path) {
+        const DWORD attributes = _information.dwFileAttributes;
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (!GetFileInformationByHandleEx(_handle.get(), FileAttributeTagInfo, &tag, sizeof(tag))) {
+            __Fail(path, "Cannot identify Wine directory link", GetLastError(), attributes);
+        }
+        if (tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT) {
+            __Fail(path, "Wine directory reparse tag refused " + std::to_string(tag.ReparseTag),
+                ERROR_SUCCESS, attributes);
+        }
+
+        wp::HandleGuard target(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+        if (!target) {
+            __Fail(path, "Cannot open Wine mount target", GetLastError(), attributes);
+        }
+        BY_HANDLE_FILE_INFORMATION resolved{};
+        if (!GetFileInformationByHandle(target.get(), &resolved)) {
+            __Fail(path, "Cannot query Wine mount target", GetLastError(), attributes);
+        }
+        if (!(resolved.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            || (resolved.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            || (!resolved.nFileIndexHigh && !resolved.nFileIndexLow)
+            || !__SameIdentity(resolved)) {
+            __Fail(path, "Wine mount target identity mismatch", ERROR_SUCCESS, resolved.dwFileAttributes);
+        }
+        bool samePath = false;
+        try {
+            samePath = __ResolvePath(_handle.get(), true) == __ResolvePath(target.get(), true);
+        } catch (const std::runtime_error& error) {
+            __Fail(path, error.what(), ERROR_SUCCESS, attributes);
+        }
+        if (!samePath) {
+            __Fail(path, "Wine mount changed during verification", ERROR_SUCCESS, attributes);
+        }
+        _handle = std::move(target);
+        _information = resolved;
+    }
+
+    bool __SameIdentity(const BY_HANDLE_FILE_INFORMATION& other) const noexcept {
+        return _information.dwVolumeSerialNumber == other.dwVolumeSerialNumber
+            && _information.nFileIndexHigh == other.nFileIndexHigh
+            && _information.nFileIndexLow == other.nFileIndexLow;
+    }
+
     static std::wstring __ResolvePath(HANDLE handle, bool forLoader) {
-        // Wine mounts may lack volume GUIDs.
-        static const HMODULE NATIVE_LIBRARY = GetModuleHandleW(L"ntdll.dll");
-        static const bool IS_WINE = NATIVE_LIBRARY && GetProcAddress(NATIVE_LIBRARY, "wine_get_version") != nullptr;
-        const bool drivePath = forLoader || IS_WINE;
+        const bool drivePath = forLoader || __IsWine();
         const DWORD flags = FILE_NAME_NORMALIZED | (drivePath ? VOLUME_NAME_DOS : VOLUME_NAME_GUID);
         std::wstring path(MAX_PATH + 64, L'\0');
         DWORD written = GetFinalPathNameByHandleW(handle, path.data(), static_cast<DWORD>(path.size()), flags);
@@ -138,7 +205,7 @@ private:
                 || (path[4] >= L'a' && path[4] <= L'z'))) {
             throw std::runtime_error("Verified extension loading requires an absolute local drive path");
         }
-        if (IS_WINE) {
+        if (__IsWine()) {
             const auto drive = path.substr(4, 3);
             const UINT type = GetDriveTypeW(drive.c_str());
             if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK && type != DRIVE_CDROM) {
@@ -148,6 +215,6 @@ private:
         return path;
     }
 
-    HANDLE _handle = INVALID_HANDLE_VALUE;
+    wp::HandleGuard _handle;
     BY_HANDLE_FILE_INFORMATION _information{};
 };
