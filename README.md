@@ -5,7 +5,7 @@
 WRG-Patcher is a Windows x86 proxy `version.dll` for Wargame: Red Dragon.
 It loads enabled mods from the game's `mods/` directory, and provides necessary changes to game memory to make mod features available.
 The release configuration supports a single SDK-generated append or replace mod, ordered layered mods over stock content or that baseline, additional nations, and approved native extensions.
-Mod-provided DLL plugins are disabled by `WRG_RELEASE` in the release build.
+The loader also accepts DLLs from the root of each enabled mod.
 
 Use the [WGRD Mod Toolkit](https://github.com/BlackTeaRemos/WGRD-Mod-Toolkit)
 to author and rebuild mod packs.
@@ -75,6 +75,27 @@ Wargame Red Dragon/
         Data.dat
         DataMap.dat
 ```
+
+## Mod DLLs
+
+Place ordinary Win32 DLLs directly beside the mod manifest. The patcher
+visits enabled mods in load order and sorts filenames within each root.
+It skips subdirectories and loads each DLL through the Windows loader
+without calling any feature-specific exports.
+
+Release builds require an embedded owner signature. Sign each reviewed
+DLL with `tools/signing/SignModDll.ps1 -dllPath <path>` before distribution.
+The signature covers the exact filename and image digest. The loader checks
+the image architecture, imports, path and file identity. A duplicate loaded
+basename is rejected. See `MOD-DLL-LOADED` and `MOD-DLL-REJECTED` in
+`mods/patcher.log` for individual results.
+
+Builds without `WRG_RELEASE` also load unsigned mod DLLs. Enable only
+trusted mods in these builds. Native DLLs run inside the game process.
+
+The bundled `blacktearemos_extensions.dll` retains its separate signing,
+dependency checks and runtime initialization. Use `SignExtension.ps1`
+for that file. The development provider remains disabled by `WRG_RELEASE`.
 
 ## SDK mod manifest
 

@@ -5,6 +5,7 @@
 #include "model/ExtensionRequirements.h"
 #include "model/LoadedExtensionRelease.h"
 #include "files/DirectoryLocks.h"
+#include "ModDllLoader.h"
 #include "../ndf/hooks/NativeHookBroker.h"
 #include <memory>
 #if defined(WRG_DEVELOPMENT_PROVIDERS) && !defined(WRG_RELEASE)
@@ -17,9 +18,11 @@ public:
         __Instance().__Prepare();
     }
     static void LoadPrepared() {
-        __Instance().__Load();
+        auto& runtime = __Instance();
+        runtime.__Load();
+        runtime._modDlls.Load(runtime._directories);
 #if defined(WRG_DEVELOPMENT_PROVIDERS) && !defined(WRG_RELEASE)
-        DevelopmentProvider::Load(__Instance()._module);
+        DevelopmentProvider::Load(runtime._module);
 #endif
     }
     static bool Required() {
@@ -32,6 +35,7 @@ private:
     bool _loadAttempted = false;
     HMODULE _module = nullptr;
     const wrg::ndf::NativeBuildContract* _nativeBuild = nullptr;
+    wrg::extensions::ModDllLoader _modDlls;
     DirectoryLocks _ancestors;
     std::unique_ptr<LockedPath> _modsRoot;
     std::vector<std::unique_ptr<LockedPath>> _directories;
@@ -80,7 +84,7 @@ private:
             }
         }
         if (!providers.empty()) {
-            __RequireUnredirectedLoad();
+            wrg::extensions::ModuleLoader::RequireUnredirected(ExtensionContract::DLL_FILE);
         }
         _nativeBuild = wrg::ndf::NativeBuildContract::Find(GetModuleHandleW(nullptr));
         if (wrg_layered_active()
@@ -107,20 +111,9 @@ private:
             __EnsureLayeredCore();
             return;
         }
-        __RequireUnredirectedLoad();
         const auto& approved = *_candidates.front();
         const auto path = approved.Image().LoaderPath();
-        LockedPath loadCandidate(path, false);
-        if (!loadCandidate.SameFile(approved.Image())) {
-            throw std::runtime_error("Extension load path differs from the verified image");
-        }
-        wrg_log(L"EXTENSION-LOAD", path.c_str(), L"restricted-system32-dependencies");
-        _module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!_module) {
-            const DWORD loadError = GetLastError();
-            throw std::runtime_error("Windows refused the verified extension image: " + std::to_string(loadError));
-        }
-        __RequireLoadedIdentity(approved.Image());
+        _module = wrg::extensions::ModuleLoader::Load(approved.Image(), ExtensionContract::DLL_FILE);
         if (wrg_layered_active()) {
             wrg_rehook_known();
         }
@@ -155,43 +148,6 @@ private:
         }
         if (wrg::ndf::NativeHookBroker::LegacyActive()) {
             wrg_log(L"NDF-NATIVE-HOOKS", L"approved legacy extension", L"verified direct hooks; composed archive input");
-        }
-    }
-    void __RequireLoadedIdentity(const LockedPath& approved) const {
-        std::wstring path(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(_module, path.data(), static_cast<DWORD>(path.size()));
-        if (!length || length >= path.size()) {
-            throw std::runtime_error("Cannot identify the loaded extension module");
-        }
-        path.resize(length);
-        LockedPath loaded(path, false);
-        if (!loaded.SameFile(approved)) {
-            throw std::runtime_error("Windows redirected the approved extension load");
-        }
-    }
-    static void __RequireUnredirectedLoad() {
-        if (GetModuleHandleW(ExtensionContract::DLL_FILE)) {
-            throw std::runtime_error("An extension with the approved basename is already loaded outside this loader");
-        }
-        std::wstring executable(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!length || length >= executable.size()) {
-            throw std::runtime_error("Cannot check DLL redirection policy");
-        }
-        executable.resize(length);
-        if (LockedPath::Exists(executable + L".local")) {
-            throw std::runtime_error("Local DLL redirection is incompatible with verified extensions");
-        }
-        ACTCTX_SECTION_KEYED_DATA activation{};
-        activation.cbSize = sizeof(activation);
-        if (FindActCtxSectionStringW(0, nullptr, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
-            ExtensionContract::DLL_FILE, &activation)) {
-            throw std::runtime_error("Activation-context DLL redirection is incompatible with verified extensions");
-        }
-        const DWORD error = GetLastError();
-        if (error != ERROR_SXS_KEY_NOT_FOUND && error != ERROR_SXS_SECTION_NOT_FOUND
-            && error != ERROR_SXS_ACTIVATION_CONTEXT_DISABLED) {
-            throw std::runtime_error("Cannot establish an unredirected extension load");
         }
     }
 };
