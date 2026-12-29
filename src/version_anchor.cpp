@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "bootstrap/GameExecutable.h"
 #include "wp_util.h"
 
 
@@ -23,7 +24,11 @@ static int read_anchor_config(unsigned int *versionOut, uintptr_t *rvaOut) {
         return 0;   // no usable version -> stay opt-out
     }
     *versionOut = version;
-    *rvaOut = rva ? (uintptr_t)rva : WRG_VERSION_GETTER_RVA;
+    if (!rva && GameExecutable::EpicLayout() && !GameExecutable::Epic()) {
+        return 0;
+    }
+    const uintptr_t defaultRva = GameExecutable::Epic() ? 0x50E860 - WRG_IDA_BASE : WRG_VERSION_GETTER_RVA;
+    *rvaOut = rva ? (uintptr_t)rva : defaultRva;
     return 1;
 }
 

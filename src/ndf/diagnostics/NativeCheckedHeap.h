@@ -13,8 +13,7 @@ namespace wrg::ndf {
 class NativeCheckedHeap final {
 public:
     static constexpr bool Required(const NativeBuildContract& build, std::wstring_view mode = {}) noexcept {
-        return build.loadAddress == revision_131545::LoadAddress
-            && build.imageBase == revision_131545::ImageBase && mode != L"stock";
+        return build.HasSharedLayout() && mode != L"stock";
     }
 
     static bool Install(const NativeBuildContract& build) noexcept {
@@ -25,17 +24,25 @@ public:
             ? std::wstring_view(mode, length) : std::wstring_view{};
         if (!Required(build, selected)) { return true; }
 
-        constexpr uintptr_t CONTEXT = 0x0052AD0Fu;
-        constexpr uintptr_t CALL = 0x0052AD1Fu;
-        constexpr uintptr_t IMPORT = 0x0191310Cu;
-        constexpr std::array<uint8_t, 27> expected{
+        const uintptr_t CONTEXT = build.IsEpic() ? 0x0052B41Fu : 0x0052AD0Fu;
+        const uintptr_t CALL = CONTEXT + 16;
+        const uintptr_t IMPORT = build.IsEpic() ? 0x0192128Cu : 0x0191310Cu;
+        constexpr std::array<uint8_t, 27> steamExpected{
             0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00,
             0xC6, 0x45, 0xFC, 0x02,
             0xC7, 0x07, 0xFC, 0x2B, 0x93, 0x01,
             0xFF, 0x15, 0x0C, 0x31, 0x91, 0x01,
             0x89, 0x47, 0x04, 0x85, 0xC0
         };
-        std::array<uint8_t, expected.size()> actual{};
+        constexpr std::array<uint8_t, 27> epicExpected{
+            0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00,
+            0xC6, 0x45, 0xFC, 0x02,
+            0xC7, 0x07, 0xBC, 0x0C, 0x94, 0x01,
+            0xFF, 0x15, 0x8C, 0x12, 0x92, 0x01,
+            0x89, 0x47, 0x04, 0x85, 0xC0
+        };
+        const auto& expected = build.IsEpic() ? epicExpected : steamExpected;
+        std::array<uint8_t, steamExpected.size()> actual{};
         SIZE_T received = 0;
         if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(CONTEXT),
                 actual.data(), actual.size(), &received)

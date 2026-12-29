@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../bootstrap/GameExecutable.h"
 #include "NativeMemoryStreamContract.h"
 #include "revision_131545/LoaderContract.h"
 #include "revision_131545/MemoryStreamContract.h"
@@ -11,12 +12,23 @@ namespace wrg::ndf {
 
 struct NativeBuildContract {
 public:
+    static constexpr uintptr_t EPIC_LOAD = 0x0068ADC0u;
+
     uintptr_t imageBase;
     uintptr_t loadAddress;
     std::array<uint8_t, 5> loadPrologue;
     uintptr_t classAddress;
     std::array<uint8_t, 6> classPrologue;
     NativeMemoryStreamContract stream;
+
+    constexpr bool IsEpic() const noexcept {
+        return loadAddress == EPIC_LOAD;
+    }
+
+    constexpr bool HasSharedLayout() const noexcept {
+        return (loadAddress == revision_131545::LoadAddress || IsEpic())
+            && imageBase == revision_131545::ImageBase;
+    }
 
     static const NativeBuildContract* Find(HMODULE module) noexcept {
         static constexpr NativeBuildContract VERIFIED_BUILDS[] = {
@@ -39,6 +51,28 @@ public:
                     .seekAddress = revision_131545::MemoryStreamSeek,
                     .seekPrologue = revision_131545::MemoryStreamSeekPrologue,
                     .releaseAddress = revision_131545::MemoryStreamRelease,
+                    .releasePrologue = revision_131545::MemoryStreamReleasePrologue,
+                },
+            },
+            {
+                .imageBase = revision_131545::ImageBase,
+                .loadAddress = EPIC_LOAD,
+                .loadPrologue = revision_131545::LoadPrologue,
+                .classAddress = 0x006891A0u,
+                .classPrologue = revision_131545::ClassPrologue,
+                .stream = {
+                    .objectBytes = revision_131545::MemoryStreamBytes,
+                    .referenceOffset = revision_131545::MemoryStreamReferenceOffset,
+                    .allocateAddress = 0x004FC7E0u,
+                    .allocatePrologue = {0x56, 0xE8, 0xFA, 0x4E, 0x01, 0x00},
+                    .constructAddress = 0x004F77D0u,
+                    .constructPrologue = revision_131545::MemoryStreamConstructPrologue,
+                    .vtableAddress = 0x01936184u,
+                    .writeAddress = 0x0051E530u,
+                    .writePrologue = revision_131545::MemoryStreamWritePrologue,
+                    .seekAddress = 0x00519520u,
+                    .seekPrologue = revision_131545::MemoryStreamSeekPrologue,
+                    .releaseAddress = 0x004E69F0u,
                     .releasePrologue = revision_131545::MemoryStreamReleasePrologue,
                 },
             },
@@ -70,7 +104,8 @@ public:
             if (build.imageBase == reinterpret_cast<uintptr_t>(module)
                 && NativeImageMemory::MatchesCode(module, build.loadAddress, build.loadPrologue)
                 && NativeImageMemory::MatchesCode(module, build.classAddress, build.classPrologue)
-                && build.stream.Matches(module)) {
+                && build.stream.Matches(module)
+                && (!build.IsEpic() || GameExecutable::Epic())) {
                 if (match) {
                     return nullptr;
                 }
