@@ -209,7 +209,7 @@ inline MountResult MountPreparation::__Build(const std::wstring &modsRoot, Docum
     const auto hollowPath = LayerPath::Child(directory, "__hollow__/empty.dat");
     output.CompleteLinkedRoster(_effective ? _effective->LinkedRoster() : __LinkedRoster(baseRevision), hollowPath,
                                 ArchiveView::Build(8192, {}, storage));
-    if (_tow.Present() || _interface.Present()) {
+    if (_tow.Present()) {
         __Rules(directory, *primary, output);
     }
     for (const auto &entry : _inputs) {
@@ -229,20 +229,12 @@ inline MountResult MountPreparation::__Build(const std::wstring &modsRoot, Docum
 }
 
 inline void MountPreparation::__Rules(const std::wstring &directory, const ArchiveView &ndf, MountResult &output) {
-    const auto digest = _tow.Present() ? ndf.Digest() : Digest{};
-    const auto interfaceBytes = _interface.Present() ? _interface.Encode() : std::vector<std::uint8_t>{};
+    const auto digest = ndf.Digest();
     for (const auto &mod : _locations) {
         const auto prefix = "runtime/" + wrg::mods::MetadataFile::Utf8(mod.name.c_str()) + "/";
-        if (_tow.Present()) {
-            auto file = std::make_shared<MemoryVirtualFile>(_tow.Encode(mod.ruleTarget, digest));
-            const auto path = LayerPath::Child(directory, prefix + "towselect.rules.bin");
-            output.AddRuntime(mod.name, L"towselect.rules.bin", path, file);
-        }
-        if (_interface.Present()) {
-            const auto path = LayerPath::Child(directory, prefix + "interface.rules.bin");
-            output.AddRuntime(mod.name, L"interface.rules.bin", path,
-                              std::make_shared<MemoryVirtualFile>(interfaceBytes));
-        }
+        auto file = std::make_shared<MemoryVirtualFile>(_tow.Encode(mod.ruleTarget, digest));
+        const auto path = LayerPath::Child(directory, prefix + "towselect.rules.bin");
+        output.AddRuntime(mod.name, L"towselect.rules.bin", path, file);
     }
 }
 

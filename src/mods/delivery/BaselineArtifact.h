@@ -153,7 +153,7 @@ private:
 
     static bool RuntimeInput(const std::string &path) {
         return path == "blacktearemos_extensions.dll" || path == "patcher.toml" || path == "towselect.rules.bin" ||
-               path == "interface.rules.bin" || path == "runtime-capabilities.wsd" || path == "native-rtti.runtime.wsd";
+               path == "runtime-capabilities.wsd" || path == "native-rtti.runtime.wsd";
     }
 
     static std::vector<std::uint8_t> Canonical(JsonReader &reader, unsigned depth) {

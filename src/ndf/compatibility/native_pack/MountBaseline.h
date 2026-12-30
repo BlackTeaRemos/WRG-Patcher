@@ -50,12 +50,6 @@ inline void MountPreparation::CaptureRules(const Location &location, const Locke
         __Fingerprint("towselect.rules.bin");
         _tow.Merge(__Read(rules, root, 64 * 1024), location.ruleTarget);
     }
-    const auto interfaceRules = LayerPath::Child(location.directory, "interface.rules.bin");
-    if (LockedPath::Exists(interfaceRules)) {
-        __Fingerprint("interface.rules.bin");
-        const auto bytes = __Read(interfaceRules, root, 52 + 256 * 80);
-        _interface.Merge(bytes);
-    }
 }
 
 }
