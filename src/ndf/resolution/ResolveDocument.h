@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../composition/wire/SingleLayerSnapshot.h"
+
 namespace wrg::ndf {
 
 inline DocumentRepository::Prepared DocumentRepository::ResolveDocument(const Key &key, const Source &source) const {
@@ -74,36 +76,51 @@ inline DocumentRepository::Prepared DocumentRepository::ResolveDocument(const Ke
     Bytes encoded;
     const bool dependent =
         std::any_of(deltas.begin(), deltas.end(), [](const auto &layer) { return layer.format == 2; });
-    if (!dependent && !deltas.empty()) {
-        std::optional<composition::Document> reference;
-        std::optional<Digest> digest;
-        if (pristine) {
-            auto decoded = composition::DocumentCompression::Decode(std::span<const std::uint8_t>(*pristine));
-            digest = Sha256::Digest(decoded);
-            reference = composition::DocumentReader::Read(decoded);
-        }
-        for (std::size_t index = 0; index < deltas.size(); ++index) {
-            derive(index, deltas[index], reference ? &*reference : nullptr, digest);
+    if (source.layers.size() == 1 && pristine && pristineDigest == effectiveDigest &&
+        source.layers.front().format == 1 && !source.layers.front().stackIdentity &&
+        !source.layers.front().documentDigest && !source.layers.front().identityDigest) {
+        const auto &layer = source.layers.front();
+        auto payload = layer.archive->Read(layer.offset, layer.payloadSize);
+        const auto usable = composition::SingleLayerSnapshot::Validate(
+            deltas.front(), *pristine, payload,
+            layer.archive->Read(layer.offset + layer.payloadSize, layer.provenanceSize));
+        if (usable) {
+            pristine.reset();
+            encoded = composition::SingleLayerSnapshot::Encode(std::move(payload));
         }
     }
-    if (dependent) {
-        auto document = composition::StageResolver::Compose(
-            std::move(pristine), ReadMember(source.effective, key.second), deltas, source.baselineOwner, derive);
-        deltas.clear();
-        auto bytes = composition::DocumentWriter::Write(document);
-        composition::DocumentEmissionValidation::Check(document, bytes);
-        document = {};
-        const auto digest = Sha256::Digest(bytes);
-        encoded = composition::DocumentCompression::Encode(std::move(bytes));
-        if (Sha256::Digest(composition::DocumentCompression::Decode(std::span<const std::uint8_t>(encoded))) !=
-            digest) {
-            throw std::runtime_error("Dependent NDF compression readback differs");
+    if (encoded.empty()) {
+        if (!dependent && !deltas.empty()) {
+            std::optional<composition::Document> reference;
+            std::optional<Digest> digest;
+            if (pristine) {
+                auto decoded = composition::DocumentCompression::Decode(std::span<const std::uint8_t>(*pristine));
+                digest = Sha256::Digest(decoded);
+                reference = composition::DocumentReader::Read(decoded);
+            }
+            for (std::size_t index = 0; index < deltas.size(); ++index) {
+                derive(index, deltas[index], reference ? &*reference : nullptr, digest);
+            }
         }
-    } else if (pristineDigest == effectiveDigest) {
-        encoded = composition::DocumentResolver::ResolveEncoded(std::move(pristine), deltas);
-    } else {
-        encoded = composition::DocumentResolver::ResolveEncoded(
-            std::move(pristine), ReadMember(source.effective, key.second), deltas);
+        if (dependent) {
+            auto document = composition::StageResolver::Compose(
+                std::move(pristine), ReadMember(source.effective, key.second), deltas, source.baselineOwner, derive);
+            deltas.clear();
+            auto bytes = composition::DocumentWriter::Write(document);
+            composition::DocumentEmissionValidation::Check(document, bytes);
+            document = {};
+            const auto digest = Sha256::Digest(bytes);
+            encoded = composition::DocumentCompression::Encode(std::move(bytes));
+            if (Sha256::Digest(composition::DocumentCompression::Decode(std::span<const std::uint8_t>(encoded))) !=
+                digest) {
+                throw std::runtime_error("Dependent NDF compression readback differs");
+            }
+        } else if (pristineDigest == effectiveDigest) {
+            encoded = composition::DocumentResolver::ResolveEncoded(std::move(pristine), deltas);
+        } else {
+            encoded = composition::DocumentResolver::ResolveEncoded(
+                std::move(pristine), ReadMember(source.effective, key.second), deltas);
+        }
     }
     const auto checksum = ArchiveDigest(encoded);
     if (_cache) {

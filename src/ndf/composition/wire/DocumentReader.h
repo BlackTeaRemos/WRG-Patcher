@@ -10,6 +10,15 @@ namespace wrg::ndf::composition {
 class DocumentReader final {
 public:
     static Document Read(std::span<const std::uint8_t> bytes) {
+        return ReadIndexed(bytes, [](auto objects, const auto &classes, const auto &properties,
+                                     const auto &strings, const auto &imports, Document &result) {
+            ReadObjects(objects, classes, properties, strings, imports, result);
+            return result.objects.size();
+        });
+    }
+
+    template <typename Visitor>
+    static Document ReadIndexed(std::span<const std::uint8_t> bytes, Visitor &&visit) {
         ByteReader header(bytes.first((std::min)(bytes.size(), std::size_t{40})));
         if (header.Text(4) != "EUG0") {
             throw std::runtime_error("Invalid native NDF signature");
@@ -48,10 +57,10 @@ public:
             }
             propertyKeys.push_back(std::move(key));
         }
-        ReadObjects(sections.at("OBJE"), classes, propertyKeys, strings, imports, result);
+        const auto objectCount = visit(sections.at("OBJE"), classes, propertyKeys, strings, imports, result);
         for (auto &[slot, name] : ReferenceTree::Read(ReadSection(sections, "EXPR"), tokens)) {
             const auto identity = ObjectIdentity::Vanilla(slot);
-            if (!result.objects.contains(identity) || !result.exports.emplace(std::move(name), identity).second) {
+            if (slot >= objectCount || !result.exports.emplace(std::move(name), identity).second) {
                 throw std::runtime_error("Invalid NDF export");
             }
         }
@@ -59,7 +68,7 @@ public:
         while (topology.Remaining()) {
             const auto root = topology.Word();
             const auto identity = ObjectIdentity::Vanilla(root);
-            if (!result.objects.contains(identity)) {
+            if (root >= objectCount) {
                 throw std::runtime_error("Invalid NDF topology root");
             }
             if (result.topology.contains(identity)) {

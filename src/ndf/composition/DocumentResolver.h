@@ -162,6 +162,8 @@ private:
                 detail = context + detail;
             }
             throw CompositionConflict(std::move(details));
+        } catch (const std::bad_alloc &) {
+            throw;
         } catch (const std::exception &error) {
             throw CompositionConflict({SourceContext(layers) + error.what()});
         }
